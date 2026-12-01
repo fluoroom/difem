@@ -61,6 +61,7 @@
     m17: { src: 'N0CALL', dst: '@ALL', type: 5, text: '' },
     dmr: { cc: 1, slot: 1, src: 1234567, dst: 9, private: false },
     dstar: { mycall: 'N0CALL', urcall: 'CQCQCQ', rpt1: 'DIRECT', rpt2: 'DIRECT', suffix: '' },
+    ysf: { src: 'N0CALL', dst: 'ALL', dgid: 0 },
   };
 
   // ---------------------------------------------------------------- logging
@@ -615,6 +616,11 @@ registerProcessor('dv8-player', PlayerProcessor);
         </label>`;
       $('#cfg-dmr-slot').value = String(s.dmr.slot);
       $('#cfg-dmr-private').value = s.dmr.private ? '1' : '0';
+    } else if (state.mode === 'ysf') {
+      box.innerHTML = `
+        <label class="row">Source callsign <input id="cfg-ysf-src" type="text" maxlength="10" value="${esc(s.ysf.src)}"></label>
+        <label class="row">Destination <input id="cfg-ysf-dst" type="text" maxlength="10" value="${esc(s.ysf.dst)}"></label>
+        <label class="row">DG-ID <input id="cfg-ysf-dgid" type="number" min="0" max="127" value="${s.ysf.dgid}"></label>`;
     } else {
       box.innerHTML = `
         <label class="row">MYCALL <input id="cfg-dstar-my" type="text" maxlength="8" value="${esc(s.dstar.mycall)}"></label>
@@ -646,6 +652,11 @@ registerProcessor('dv8-player', PlayerProcessor);
         s.dmr.dst = parseInt($('#cfg-dmr-dst').value, 10);
         s.dmr.private = $('#cfg-dmr-private').value === '1';
         state.engine.configure_dmr(s.dmr.cc, s.dmr.slot, s.dmr.src, s.dmr.dst, s.dmr.private);
+      } else if (state.mode === 'ysf') {
+        s.ysf.src = $('#cfg-ysf-src').value.trim().toUpperCase().slice(0, 10);
+        s.ysf.dst = $('#cfg-ysf-dst').value.trim().toUpperCase().slice(0, 10) || 'ALL';
+        s.ysf.dgid = Math.max(0, Math.min(127, parseInt($('#cfg-ysf-dgid').value, 10) || 0));
+        state.engine.configure_ysf(s.ysf.src, s.ysf.dst, s.ysf.dgid);
       } else {
         s.dstar.mycall = $('#cfg-dstar-my').value.trim().toUpperCase();
         s.dstar.urcall = $('#cfg-dstar-ur').value.trim().toUpperCase();
@@ -670,6 +681,7 @@ registerProcessor('dv8-player', PlayerProcessor);
     $('#rx-mode').textContent = mode.toUpperCase();
     $('#voice-m17').hidden = mode !== 'm17';
     $('#voice-ambe').hidden = mode === 'm17';
+    if (mode === 'ysf') log('YSF selected: V/D Mode 1 framing, AMBE voice import/silence', 'warn');
     if (state.engine) state.engine.set_mode(mode === 'dstar' ? 'dstar' : mode);
     renderConfig();
     applyConfig(false);
@@ -711,12 +723,13 @@ registerProcessor('dv8-player', PlayerProcessor);
     const out = [];
     const eng = new state.wasm.Engine();
     const voc = new state.wasm.Codec2Vocoder();
-    for (const mode of ['m17', 'dmr', 'dstar']) {
+    for (const mode of ['m17', 'dmr', 'dstar', 'ysf']) {
       try {
         eng.set_mode(mode);
         if (mode === 'm17') eng.configure_m17('N0CALL', '@ALL', 5, 'SELFTEST');
         else if (mode === 'dmr') eng.configure_dmr(1, 1, 0x1234, 0x56, false);
-        else eng.configure_dstar('N0CALL', 'CQCQCQ', 'DIRECT', 'DIRECT', '');
+        else if (mode === 'dstar') eng.configure_dstar('N0CALL', 'CQCQCQ', 'DIRECT', 'DIRECT', '');
+        else eng.configure_ysf('N0CALL', 'ALL', 3);
         eng.key(true);
         const chunk = new Float32Array(960);
         const events = [];
@@ -725,10 +738,10 @@ registerProcessor('dv8-player', PlayerProcessor);
             const pcm = new Int16Array(160);
             for (let k = 0; k < 160; k++) pcm[k] = Math.round(Math.sin(2 * Math.PI * 300 * k / 8000) * 7000);
             eng.push_codec2(voc.encode(pcm));
-          } else if (mode === 'dmr') {
-            eng.push_ambe(Uint8Array.from(SILENCE_DMR));
-          } else {
+          } else if (mode === 'dstar') {
             eng.push_ambe(Uint8Array.from(SILENCE_DSTAR));
+          } else {
+            eng.push_ambe(Uint8Array.from(SILENCE_DMR));
           }
         }
         for (let i = 0; i < 420; i++) {

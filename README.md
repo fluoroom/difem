@@ -53,7 +53,7 @@ serial DTR/RTS ─────────────────────�
    hold the **PTT** button or the space bar.
 
 6. Press **Run engine self-test** to verify the wasm build on the spot. The page
-   runs the same loopback for M17, DMR and D-STAR.
+   runs the same loopback for M17, DMR, D-STAR and YSF.
 
 ## Radio wiring
 
@@ -109,15 +109,16 @@ after every transmission.
 | **M17** | live microphone via Codec2 3200 | decoded to the speaker | LSF, callsigns, text META, stream, EOT |
 | **DMR** | silence or imported 72-bit AMBE frames | frames exported as hex, no decoder | colour code, slot, TG/ID, Voice LC header, terminator |
 | **D-STAR** | silence or imported 72-bit AMBE frames | frames exported as hex, no decoder | callsigns, repeater fields, header, slow data, EOT |
+| **YSF / C4FM** | silence or imported 72-bit AMBE frames | frames exported as hex, no decoder | callsigns, DG-ID, FICH, CSD, V/D Mode 1 voice |
 
 **AMBE+2 is patented and not included.** This is the honest boundary of a
-software-only project: you can key a radio, send a valid header and IDs, keep a
-receiver unmuted with the canonical silence frames, and replay captured or
-licensed 72-bit frames — but you cannot synthesise new AMBE voice without a
+software-only project: you can key a radio, send a valid header/IDs/callsigns,
+keep a receiver unmuted with the canonical silence frames, and replay captured
+or licensed 72-bit frames — but you cannot synthesise new AMBE voice without a
 licensed encoder or a hardware vocoder. M17 is the open-voice path and works out
 of the box.
 
-For DMR/D-STAR import, use 9-byte (72-bit) frames: binary `.air`/`.dstar`
+For DMR/D-STAR/YSF import, use 9-byte (72-bit) frames: binary `.air`/`.dstar`
 records or 18-hex-digit lines. The AMBE 8-byte `.amb`/`.dmb` format stores the
 49-bit parameters and needs FEC to become a 72-bit codeword; that conversion is
 not implemented.
@@ -178,7 +179,7 @@ google-chrome-stable --headless=new --no-sandbox \
   "file://$PWD/dist/difem.html?selftest=1" | grep data-selftest
 ```
 
-The selftest runs the wasm engine against itself for all three modes and reports
+The selftest runs the wasm engine against itself for all four modes and reports
 headers/voice frames. A release build is fast enough to run well ahead of real
 time.
 

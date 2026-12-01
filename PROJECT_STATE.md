@@ -13,12 +13,13 @@ engine and Codec2 inlined.
 
 Evidence at this snapshot:
 
-* **Browser self-test passes all three modes from `file://`** in headless
+* **Browser self-test passes all four modes from `file://`** in headless
   Chrome 156:
   `M17: PASS (headers 1, voice 211)`, `DMR: PASS (headers 1, voice 417)`,
-  `DSTAR: PASS (headers 1, voice 403)`; `data-selftest="pass"`.
-* **Engine suite:** 102 tests pass in `dv8` (`cargo test --workspace`).
-* **Native round-trip:** `dv8 selftest` passes M17, DMR and D-STAR.
+  `DSTAR: PASS (headers 1, voice 403)`, `YSF: PASS (headers 1, voice 205)`;
+  `data-selftest="pass"`.
+* **Engine suite:** 118 tests pass in `dv8` (`cargo test --workspace`).
+* **Native round-trip:** `dv8 selftest` passes M17, DMR, D-STAR and YSF.
 * **UI:** dark single-page layout, device/serial selection, per-mode config,
   live meters, event log, frame export, calibration tone, offline build.
 
@@ -38,6 +39,8 @@ Evidence at this snapshot:
 | DMR RX: header/terminator, 72-bit AMBE frames, hex log/export | working |
 | D-STAR TX: preamble, header, voice frames, EOT | working |
 | D-STAR RX: header, 72-bit frames, EOT | working |
+| YSF/C4FM TX: 200 ms preamble, header, FICH, CSD callsigns, V/D Mode 1 voice, terminator | working |
+| YSF/C4FM RX: sync, FICH, CSD, voice frames, terminator | working |
 | Imported 72-bit AMBE frames (binary or hex) | working |
 | 1 kHz line-up tone | working |
 | Local settings persistence | working |
@@ -76,10 +79,10 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
 
 | Test | Environment | Result |
 |---|---|---|
-| Engine unit/integration tests | Linux, Rust 1.97, no hardware | 102 pass |
-| `dv8 selftest` (native) | Linux | all three modes pass |
+| Engine unit/integration tests | Linux, Rust 1.97, no hardware | 118 pass |
+| `dv8 selftest` (native) | Linux | all four modes pass |
 | Offline HTML load + wasm init | Chrome 156 headless, `file://` | pass |
-| Browser engine self-test (3 modes) | Chrome 156 headless, `file://` | pass |
+| Browser engine self-test (4 modes) | Chrome 156 headless, `file://` | pass |
 | Visual layout | Chrome 156 headless screenshot, 1500×1100 | reviewed |
 | Real sound card / radio | — | **pending (needs bench)** |
 | Real USB-serial PTT | — | **pending (needs adapter)** |
@@ -87,8 +90,8 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
 
 ## 5. Known limitations
 
-1. **No AMBE voice.** DMR/D-STAR transmit valid framing and silence or imported
-   frames; live voice is not synthesised. This is a patent/licensing boundary,
+1. **No AMBE voice.** DMR/D-STAR/YSF transmit valid framing and silence or
+   imported frames; live voice is not synthesised. This is a patent/licensing boundary,
    not a bug. M17 live voice works.
 2. **DMR is not a full Tier II subscriber yet.** No CACH, no embedded LC, no
    A–F superframe; the TX sends the voice sync every burst and repeats the Voice
@@ -96,19 +99,22 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
    right colour code/TG, but this is unverified on hardware.
 3. **D-STAR slow data is filler.** Text/GPS/header-copy are not generated;
    late-entry receivers rely on the initial header.
-4. **No audio-hardware validation.** The sandbox used for development has no
+4. **YSF is V/D Mode 1 only.** The page sends the FICH, a CSD callsign header,
+   CSD1 in every communications frame and a terminator; text/GPS, V/D Mode 2,
+   voice-FR/data-FR, DG-ID receive filtering and low-deviation mode are pending.
+5. **No audio-hardware validation.** The sandbox used for development has no
    `/dev/snd`, no serial adapter and no radio. `getUserMedia` constraints were
    verified with Chrome's fake devices only. Expect to tune levels and, possibly,
    the input device's AGC/echo-cancellation settings on a real machine.
-5. **Web Serial is Chrome/Edge only** and file:// permission persistence is not
+6. **Web Serial is Chrome/Edge only** and file:// permission persistence is not
    guaranteed. A localhost server is recommended for regular use.
-6. **Single sample rate.** The page runs a 48 kHz AudioContext; devices that
+7. **Single sample rate.** The page runs a 48 kHz AudioContext; devices that
    refuse it are resampled by Chrome. M17 mic audio is downsampled to 8 kHz in
    JS with a 63-tap FIR; the RX monitor upsamples linearly (adequate for voice,
    not hi-fi).
-7. **No squelch/level gating.** The receivers process everything; a noisy input
+8. **No squelch/level gating.** The receivers process everything; a noisy input
    can produce false syncs (voice has no CRC in any of these modes).
-8. **The 1 kHz tone is a line-up aid, not a certified deviation measurement.**
+9. **The 1 kHz tone is a line-up aid, not a certified deviation measurement.**
 
 ## 6. Next steps
 
@@ -122,12 +128,14 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
    against them.
 3. **DMR completeness**: CACH, embedded LC, superframe, CSBK/UDT, talker alias.
 4. **D-STAR completeness**: slow-data text/GPS/header copy, late entry.
-5. **UI polish**: waterfall/constellation, per-mode presets, saved device
+5. **YSF completeness**: FICH/CSD text and GPS, DG-ID receive filtering,
+   low-deviation operation, V/D Mode 2 and voice-FR/data-FR.
+6. **UI polish**: waterfall/constellation, per-mode presets, saved device
    presets, better mobile layout, keyboard shortcut help.
-6. **AMBE options**: keep the core clean; add an optional frontend plugin for a
+7. **AMBE options**: keep the core clean; add an optional frontend plugin for a
    DVSI dongle over Web Serial or an explicitly licensed encoder, with a clear
    UI warning.
-7. **CI**: headless Chrome self-test in CI, wasm size budget, clippy/fmt.
+8. **CI**: headless Chrome self-test in CI, wasm size budget, clippy/fmt.
 
 ## 7. Repository state
 

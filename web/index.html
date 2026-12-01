@@ -18,6 +18,7 @@ __DV8_STYLE__
     <button class="mode-tab active" data-mode="m17">M17</button>
     <button class="mode-tab" data-mode="dmr">DMR</button>
     <button class="mode-tab" data-mode="dstar">D-STAR</button>
+    <button class="mode-tab" data-mode="ysf">YSF</button>
   </nav>
   <div class="status-strip">
     <span class="chip" id="chip-mode">M17</span>
@@ -84,7 +85,7 @@ __DV8_STYLE__
       <div class="meter"><div id="mic-level" class="meter-fill"></div></div>
     </div>
     <div id="voice-ambe" hidden>
-      <p class="small"><b>AMBE is not encoded here.</b> DMR/D-STAR voice needs 72-bit frames from a licensed encoder, a radio capture, or the canonical silence frame. The transmitter always sends a valid header, IDs and FM deviation.</p>
+      <p class="small"><b>AMBE is not encoded here.</b> DMR, D-STAR and YSF voice need 72-bit frames from a licensed encoder, a radio capture, or the canonical silence frame. The transmitter always sends valid framing, headers/IDs/callsigns and FM deviation.</p>
       <label class="row">Frame source
         <select id="ambe-source">
           <option value="silence">Canonical silence frames</option>
@@ -132,6 +133,7 @@ __DV8_STYLE__
       <li><b>M17</b>: full TX/RX with open Codec2 voice.</li>
       <li><b>DMR</b>: voice bursts, Voice LC header and terminator, raw 72-bit AMBE import; no AMBE encoder or decoder.</li>
       <li><b>D-STAR</b>: header, voice frames, slow data and EOT; raw 72-bit AMBE import; no AMBE encoder or decoder.</li>
+      <li><b>YSF / C4FM</b>: System Fusion V/D Mode 1 framing, FICH, CSD callsigns and voice bursts; raw 72-bit AMBE import; no AMBE encoder or decoder.</li>
     </ul>
     <p class="small legal">AMBE+2 is patented (DVSI). This project ships no AMBE encoder or decoder. M17/Codec2 is open. Operating a transmitter requires a licence appropriate to your band and mode.</p>
   </section>
