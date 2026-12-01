@@ -14,6 +14,8 @@
 
   const state = {
     mode: 'm17',
+    auto: false,
+    txMode: 'm17',
     engine: null,
     codec: null,
     wasm: null,
@@ -293,6 +295,9 @@ registerProcessor('dv8-player', PlayerProcessor);
   // xombe (MIT) provides AMBE+2 (DMR/YSF) and AMBE 2400 (D-STAR) encode and
   // decode. AMBE+2 is patented by DVSI; xombe is reverse-engineered and not
   // DVSI-licensed, so this is an explicit user risk decision.
+  const MODE_LABELS = { m17: 'M17', dmr: 'DMR', dstar: 'D-STAR', ysf: 'YSF', p25: 'P25', auto: 'AUTO' };
+  const modeKey = (name) => ({ M17: 'm17', DMR: 'dmr', 'D-STAR': 'dstar', YSF: 'ysf', P25: 'p25' }[name] || null);
+
   const AMBE_DMR = 0;
   const AMBE_DSTAR = 1;
   const ambeCodecFor = (mode) => (mode === 'dstar' ? AMBE_DSTAR : AMBE_DMR);
@@ -417,7 +422,8 @@ registerProcessor('dv8-player', PlayerProcessor);
   }
 
   function onCapture(samples) {
-    if (!state.txActive) return;
+    const vm = state.auto ? state.txMode : state.mode;
+    if (!state.txActive || !vm) return;
     let rms = 0;
     for (let i = 0; i < samples.length; i++) rms += samples[i] * samples[i];
     rms = Math.sqrt(rms / Math.max(1, samples.length));
@@ -433,14 +439,14 @@ registerProcessor('dv8-player', PlayerProcessor);
       }
       state.pcm8.splice(0, 160);
       try {
-        if (state.mode === 'm17') {
+        if (vm === 'm17') {
           state.engine.push_codec2(state.codec.encode(frame));
-        } else if (state.mode === 'p25') {
+        } else if (vm === 'p25') {
           if (state.p25 && state.p25Source === 'live') {
             state.engine.push_imbe(state.p25.encode(frame));
           }
         } else if (state.ambe && state.ambeSource === 'live') {
-          state.engine.push_ambe(state.ambe.encode(frame, ambeCodecFor(state.mode)));
+          state.engine.push_ambe(state.ambe.encode(frame, ambeCodecFor(vm)));
         }
       } catch (e) {
         log('voice encode: ' + e.message, 'bad');
@@ -526,6 +532,8 @@ registerProcessor('dv8-player', PlayerProcessor);
   async function pttOn() {
     if (state.keyed) return;
     if (!state.engine) { log('engine not loaded', 'bad'); return; }
+    const vm = state.auto ? state.txMode : state.mode;
+    if (!vm) { log('waiting for AUTO to detect a mode', 'warn'); return; }
     if (!state.ctx) {
       try { await ensureAudio(); } catch (e) { log('cannot start audio: ' + e.message, 'bad'); return; }
     }
@@ -538,10 +546,10 @@ registerProcessor('dv8-player', PlayerProcessor);
     $('#chip-tx').className = 'chip tx';
     await setLine(true);
     state.engine.key(true);
-    log('PTT on (' + state.mode + ')', 'warn');
+    log('PTT on (' + vm + ')', 'warn');
     await sleep(Math.max(0, state.txDelay));
     state.txActive = true;
-    if (state.mode === 'p25') {
+    if (vm === 'p25') {
       if (state.p25 && state.p25Source === 'live') {
         for (let i = 0; i < 4; i++) {
           try { state.engine.push_imbe(Uint8Array.from(SILENCE_IMBE)); } catch (_) {}
@@ -549,15 +557,15 @@ registerProcessor('dv8-player', PlayerProcessor);
       } else {
         startP25Feeder();
       }
-    } else if (state.mode !== 'm17') {
+    } else if (vm !== 'm17') {
       if (state.ambe && state.ambeSource === 'live') {
         // Prime the queue while the encoder's lookahead fills.
-        const silence = state.mode === 'dstar' ? SILENCE_DSTAR : SILENCE_DMR;
+        const silence = vm === 'dstar' ? SILENCE_DSTAR : SILENCE_DMR;
         for (let i = 0; i < 4; i++) {
           try { state.engine.push_ambe(Uint8Array.from(silence)); } catch (_) {}
         }
       } else {
-        startAmbeFeeder();
+        startAmbeFeeder(vm);
       }
     }
     startPump();
@@ -565,19 +573,20 @@ registerProcessor('dv8-player', PlayerProcessor);
 
   async function pttOff() {
     if (!state.keyed) return;
+    const vm = state.auto ? state.txMode : state.mode;
     state.keyed = false;
     state.txActive = false;
     $('#ptt-btn').classList.remove('on');
     $('#chip-tx').textContent = 'TX tail';
     stopAmbeFeeder();
-    if (state.mode === 'p25' && state.p25 && state.p25Source === 'live') {
+    if (vm === 'p25' && state.p25 && state.p25Source === 'live') {
       try {
         const f = state.p25.flush();
         if (f.length === 18) state.engine.push_imbe(f);
       } catch (_) {}
-    } else if (state.mode !== 'm17' && state.ambe && state.ambeSource === 'live') {
+    } else if (vm && vm !== 'm17' && state.ambe && state.ambeSource === 'live') {
       try {
-        const c = ambeCodecFor(state.mode);
+        const c = ambeCodecFor(vm);
         const delay = state.ambe.delay(c);
         for (let i = 0; i < delay; i++) state.engine.push_ambe(state.ambe.flush(c));
       } catch (_) {}
@@ -610,8 +619,8 @@ registerProcessor('dv8-player', PlayerProcessor);
     if (state.player) state.player.port.postMessage({ type: 'clear' });
   }
 
-  function startAmbeFeeder() {
-    const silence = state.mode === 'dstar' ? SILENCE_DSTAR : SILENCE_DMR;
+  function startAmbeFeeder(mode = state.mode) {
+    const silence = mode === 'dstar' ? SILENCE_DSTAR : SILENCE_DMR;
     state.feederTimer = setInterval(() => {
       if (!state.txActive) return;
       try {
@@ -650,7 +659,18 @@ registerProcessor('dv8-player', PlayerProcessor);
   }
 
   function updateStatus(st) {
-    $('#rx-mode').textContent = st.mode;
+    if (state.auto) {
+      const det = st.detected || null;
+      state.txMode = modeKey(det);
+      $('#rx-mode').textContent = det || 'AUTO';
+      $('#chip-mode').textContent = 'AUTO';
+      $('#auto-state').textContent = det
+        ? ('Detected ' + det + '; PTT uses this mode.')
+        : 'Listening for a mode…';
+    } else {
+      $('#rx-mode').textContent = st.mode;
+      $('#chip-mode').textContent = MODE_LABELS[state.mode] || st.mode;
+    }
     $('#rx-state').textContent = st.synced ? (st.inverted ? 'synced (inverted)' : 'synced') : 'searching';
     const db = Math.max(-80, Math.min(0, st.levelDb));
     $('#level-bar').style.width = ((db + 80) / 80 * 100).toFixed(1) + '%';
@@ -736,6 +756,10 @@ registerProcessor('dv8-player', PlayerProcessor);
   function renderConfig() {
     const box = $('#mode-config');
     const s = state.settings;
+    if (state.mode === 'auto') {
+      box.innerHTML = `<p class="small">RX auto-detect is active. Configure each mode in its own tab first; PTT uses the detected mode.</p>`;
+      return;
+    }
     if (state.mode === 'm17') {
       box.innerHTML = `
         <label class="row">Source <input id="cfg-m17-src" type="text" maxlength="9" value="${esc(s.m17.src)}"></label>
@@ -790,9 +814,27 @@ registerProcessor('dv8-player', PlayerProcessor);
     return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
+  function applyAllConfigs() {
+    if (!state.engine) return;
+    const s = state.settings;
+    try {
+      state.engine.configure_m17(s.m17.src, s.m17.dst, s.m17.type, s.m17.text);
+      state.engine.configure_dmr(s.dmr.cc, s.dmr.slot, s.dmr.src, s.dmr.dst, s.dmr.private);
+      state.engine.configure_dstar(s.dstar.mycall, s.dstar.urcall, s.dstar.rpt1, s.dstar.rpt2, s.dstar.suffix);
+      state.engine.configure_ysf(s.ysf.src, s.ysf.dst, s.ysf.dgid);
+      state.engine.configure_p25(s.p25.nac, s.p25.src, s.p25.dst, s.p25.group);
+    } catch (e) {
+      log('auto configuration rejected: ' + e.message, 'bad');
+    }
+  }
+
   function applyConfig(verbose = true) {
     const s = state.settings;
     if (!state.engine) return;
+    if (state.auto) {
+      applyAllConfigs();
+      return;
+    }
     try {
       if (state.mode === 'm17') {
         s.m17.src = $('#cfg-m17-src').value.trim().toUpperCase();
@@ -835,19 +877,23 @@ registerProcessor('dv8-player', PlayerProcessor);
 
   function setMode(mode) {
     if (state.keyed) return;
+    state.auto = mode === 'auto';
     state.mode = mode;
+    state.txMode = state.auto ? null : mode;
     state.settings.mode = mode;
     $$('.mode-tab').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
-    $('#chip-mode').textContent = mode === 'dstar' ? 'D-STAR' : mode.toUpperCase();
-    $('#rx-mode').textContent = mode.toUpperCase();
+    $('#chip-mode').textContent = MODE_LABELS[mode] || mode.toUpperCase();
+    $('#rx-mode').textContent = state.auto ? 'AUTO' : (MODE_LABELS[mode] || mode.toUpperCase());
     $('#voice-m17').hidden = mode !== 'm17';
-    $('#voice-ambe').hidden = mode === 'm17' || mode === 'p25';
+    $('#voice-ambe').hidden = mode === 'm17' || mode === 'p25' || mode === 'auto';
     $('#voice-p25').hidden = mode !== 'p25';
+    $('#voice-auto').hidden = mode !== 'auto';
     if (mode === 'ysf') log('YSF selected: V/D Mode 1 framing, AMBE voice import/silence', 'warn');
     if (mode === 'p25') log('P25 selected: Phase 1 C4FM, NAC/LDU/IMBE voice', 'warn');
+    if (mode === 'auto') log('AUTO selected: running all five RX mode detectors', 'warn');
     if (state.engine) state.engine.set_mode(mode === 'dstar' ? 'dstar' : mode);
     renderConfig();
-    applyConfig(false);
+    if (state.auto) applyAllConfigs(); else applyConfig(false);
     saveSettings();
   }
 
@@ -974,12 +1020,35 @@ registerProcessor('dv8-player', PlayerProcessor);
         out.push({ mode, hdr: 0, voice: 0, rms: 0, ok: false, error: String(e) });
       }
     }
+    let autoDetected = '';
+    try {
+      const tx = new state.wasm.Engine();
+      tx.set_mode('dmr');
+      tx.configure_dmr(1, 1, 0x1234, 0x56, false);
+      tx.key(true);
+      const scan = new state.wasm.Engine();
+      scan.set_mode('auto');
+      const chunk = new Float32Array(960);
+      for (let i = 0; i < 240; i++) {
+        tx.push_ambe(Uint8Array.from(SILENCE_DMR));
+        tx.pull_tx(chunk);
+        scan.process_rx(chunk);
+        const st = JSON.parse(scan.status());
+        if (st.detected) { autoDetected = st.detected; break; }
+      }
+      try { tx.free(); scan.free(); } catch (_) {}
+    } catch (e) {
+      autoDetected = 'error: ' + e.message;
+    }
+    out.push({ mode: 'auto', hdr: 0, voice: 0, rms: 0, ok: autoDetected === 'DMR', detected: autoDetected });
     try { eng.free(); voc.free(); } catch (_) {}
     const pass = out.every(r => r.ok);
     if (updateUi) {
       const el = $('#selftest-result');
       el.className = pass ? 'pass' : 'fail';
-      el.textContent = out.map(r => `${r.mode.toUpperCase()}: ${r.ok ? 'PASS' : 'FAIL'} (headers ${r.hdr}, voice ${r.voice}, audio RMS ${Math.round(r.rms)}${r.error ? ', ' + r.error : ''})`).join('\n');
+      el.textContent = out.map(r => r.mode === 'auto'
+        ? `AUTO: ${r.ok ? 'PASS' : 'FAIL'} (detected ${r.detected || 'none'})`
+        : `${r.mode.toUpperCase()}: ${r.ok ? 'PASS' : 'FAIL'} (headers ${r.hdr}, voice ${r.voice}, audio RMS ${Math.round(r.rms)}${r.error ? ', ' + r.error : ''})`).join('\n');
       document.body.dataset.selftest = pass ? 'pass' : 'fail';
       log('self-test ' + (pass ? 'PASS' : 'FAIL'), pass ? 'ok' : 'bad');
     }
@@ -1003,6 +1072,10 @@ registerProcessor('dv8-player', PlayerProcessor);
   // ---------------------------------------------------------------- boot
   async function boot() {
     loadSettings();
+    const urlMode = new URLSearchParams(location.search).get('mode');
+    if (urlMode && ['m17', 'dmr', 'dstar', 'ysf', 'p25', 'auto'].includes(urlMode)) {
+      state.mode = urlMode;
+    }
     bindUi();
     state.settings.mode = state.mode;
     setMode(state.mode);

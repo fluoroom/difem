@@ -10,16 +10,17 @@ the radio over a serial DTR/RTS line, sends 4FSK/GMSK audio into the radio's
 9600 baud data port, and decodes the discriminator audio coming back. Voice is
 decoded live for M17 (Codec2), DMR/D-STAR/YSF (xombe AMBE) and P25 Phase 1
 (blip25 IMBE). The `dist/difem.html` file is a single offline HTML page
-(~1.06 MB) with the engine wasm (AMBE module and IMBE included) inlined.
+(~1.07 MB) with the engine wasm (AMBE module and IMBE included) inlined.
 
 Evidence at this snapshot:
 
-* **Browser self-test passes all five modes from `file://`** in headless
+* **Browser self-test passes all five modes + AUTO from `file://`** in headless
   Chrome 156, including decoded voice:
   `M17: PASS (voice 207, audio RMS 3827)`, `DMR: PASS (voice 417, RMS 4769)`,
   `DSTAR: PASS (voice 403, RMS 5176)`, `YSF: PASS (voice 205, RMS 4769)`,
-  `P25: PASS (voice 279, RMS 2438)`; `data-selftest="pass"`.
-* **Engine suite:** 133 tests pass in `dv8` (`cargo test --workspace`).
+  `P25: PASS (voice 279, RMS 2438)`, `AUTO: PASS (detected DMR)`;
+  `data-selftest="pass"`.
+* **Engine suite:** 134 tests pass in `dv8` (`cargo test --workspace`).
 * **Native round-trip:** `dv8 selftest` passes all five modes with audio RMS
   checks; `dv8 mod`/`demod --voice-out` encode and decode voice WAVs.
 * **UI:** dark single-page layout, device/serial selection, per-mode config,
@@ -47,6 +48,8 @@ Evidence at this snapshot:
 | P25 RX: sync/NID, LDU cadence, LC source/dest, IMBE frames decoded to the speaker | working |
 | AMBE codec: live microphone encode + received voice decode via xombe (DMR/YSF AMBE+2, D-STAR AMBE 2400) | working |
 | P25 IMBE codec: live microphone encode + received voice decode via blip25 | working |
+| AUTO RX: five receivers in parallel, header-weighted lock, PTT follows detected mode | working |
+| CLI `demod --mode auto` on WAV captures | working for all five synthesized modes |
 | Imported 72-bit AMBE frames (binary or hex) | working |
 | 1 kHz line-up tone | working |
 | Local settings persistence | working |
@@ -85,10 +88,11 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
 
 | Test | Environment | Result |
 |---|---|---|
-| Engine unit/integration tests | Linux, Rust 1.97, no hardware | 133 pass |
+| Engine unit/integration tests | Linux, Rust 1.97, no hardware | 134 pass |
 | `dv8 selftest` (native) | Linux | all five modes pass |
+| `dv8-scan` synthesized lock test | Linux, all five modes | pass |
 | Offline HTML load + wasm init | Chrome 156 headless, `file://` | pass |
-| Browser engine self-test (5 modes, audio RMS) | Chrome 156 headless, `file://` | pass |
+| Browser engine self-test (5 modes + AUTO, audio RMS) | Chrome 156 headless, `file://` | pass |
 | AMBE round-trip (xombe wasm, DMR/YSF + D-STAR) | Node + Chrome, no hardware | pass |
 | P25 IMBE round-trip + golden LDUs | Node/CLI/Chrome, no hardware | pass |
 | Visual layout | Chrome 156 headless screenshot, 1500×1100 | reviewed |
@@ -126,7 +130,10 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
    not hi-fi).
 9. **No squelch/level gating.** The receivers process everything; a noisy input
    can produce false syncs (voice has no CRC in any of these modes).
-10. **The 1 kHz tone is a line-up aid, not a certified deviation measurement.**
+10. **AUTO detection is heuristic.** It runs five receivers concurrently, can
+    lock late or on a false header, and PTT uses the last detected mode. A real
+    radio bench is still required.
+11. **The 1 kHz tone is a line-up aid, not a certified deviation measurement.**
 
 ## 6. Next steps
 
@@ -144,9 +151,8 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
    low-deviation operation, V/D Mode 2 and voice-FR/data-FR.
 6. **P25 completeness**: HDU, TSDU/PDU/CSBK, LC Reed-Solomon correction,
    trunking, encryption signalling and Phase 2.
-7. **Auto mode detection**: a lightweight sync scan across the modes on the
-   same discriminator stream, then hand off to the matching receiver. The P25
-   48-bit sync and the M17/DMR/YSF patterns are already isolated.
+7. **AUTO robustness**: tune score weights/hysteresis on real captures and show
+   per-mode confidence in the UI.
 8. **UI polish**: waterfall/constellation, per-mode presets, saved device
    presets, better mobile layout, keyboard shortcut help.
 9. **AMBE options**: xombe covers live voice in the page and CLI; a DVSI codec

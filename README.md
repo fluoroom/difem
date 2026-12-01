@@ -25,7 +25,7 @@ serial DTR/RTS ─────────────────────�
    ./scripts/build-web.sh
    ```
 
-   This produces a single self-contained file: **`dist/difem.html`** (~1.06 MB,
+   This produces a single self-contained file: **`dist/difem.html`** (~1.07 MB,
    engine wasm (AMBE module and P25 IMBE included) base64-inlined, no network
    access at runtime).
 
@@ -112,6 +112,12 @@ after every transmission.
 | **D-STAR** | live microphone via xombe AMBE 2400, silence or imported frames | decoded to the speaker via xombe | callsigns, repeater fields, header, slow data, EOT |
 | **YSF / C4FM** | live microphone via xombe AMBE+2, silence or imported frames | decoded to the speaker via xombe | callsigns, DG-ID, FICH, CSD, V/D Mode 1 voice |
 | **P25** | live microphone via blip25 IMBE, silence | decoded to the speaker via blip25 | Phase 1 C4FM, NAC, LDU1/2, RS/Hamming link control, source/destination IDs, TDU |
+| **AUTO** | uses the detected mode | all five receivers run in parallel; locks on validated headers | mode label + detection state; PTT follows the detected mode |
+
+**AUTO RX** feeds the same discriminator audio to all five receivers and locks
+onto the mode whose validated headers lead. PTT then uses that mode; configure
+each mode once in its own tab. This is heuristic detection, not a parallel
+multi-mode decoder.
 
 **All voice codecs live in dv8.** DMR, D-STAR and YSF use
 [`xombe`](https://github.com/x0rro/xombe) (MIT) in `dv8-ambe`; P25 Phase 1 uses
@@ -159,11 +165,12 @@ The page speaks to `dv8-wasm`:
 
 * `process_rx(Float32Array)` — 48 kHz discriminator audio;
 * `pull_tx(Float32Array)` — 48 kHz modulator audio;
+* `set_mode('auto')` — scan all five receivers; `status().detected` names the lock;
 * `key`, `push_codec2`, `push_ambe`, `push_imbe`, `end_over`;
 * `ambe_wasm()` — bytes of the standalone xombe module (8 kHz PCM ⇄ 9-byte
   AMBE frames);
 * `P25Vocoder` — 160 samples ⇄ 18-byte IMBE frames;
-* `poll()` / `status()` — JSON events and meters.
+* `poll()` / `status()` — JSON events, meters, `auto`/`detected` state.
 
 Audio capture and playback use two `AudioWorklet`s (capture → main thread →
 wasm; wasm → main thread → player). PTT is Web Serial `setSignals({requestToSend})` or
@@ -176,6 +183,9 @@ preamble, and the TX tail flushes the terminator/EOT before the PTT line drops.
 # engine tests and native round-trip
 cd dv8 && cargo test --workspace && cargo run -p dv8-cli -- selftest
 
+# scan a captured WAV and decode the detected mode
+cargo run -p dv8-cli -- demod --mode auto --in capture.wav --voice-out voice.wav
+
 # page build
 ./scripts/build-web.sh
 
@@ -186,8 +196,9 @@ google-chrome-stable --headless=new --no-sandbox \
   "file://$PWD/dist/difem.html?selftest=1" | grep data-selftest
 ```
 
-The selftest runs the wasm engine against itself for all five modes and checks
-headers, voice frames and decoded audio RMS. A release build is fast enough to run well ahead of real
+The selftest runs the wasm engine against itself for all five modes, checks
+headers, voice frames and decoded audio RMS, then feeds a synthesized DMR signal
+to the AUTO scanner and verifies it detects DMR. A release build is fast enough to run well ahead of real
 time.
 
 ## Legal

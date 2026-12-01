@@ -15,6 +15,7 @@ __DV8_STYLE__
     <span class="tag">dv8 engine · discriminator audio · no SDR</span>
   </div>
   <nav class="modes" id="mode-tabs">
+    <button class="mode-tab" data-mode="auto">AUTO</button>
     <button class="mode-tab active" data-mode="m17">M17</button>
     <button class="mode-tab" data-mode="dmr">DMR</button>
     <button class="mode-tab" data-mode="dstar">D-STAR</button>
@@ -97,6 +98,10 @@ __DV8_STYLE__
       <label class="row">Import file <input id="ambe-file" type="file" accept=".air,.dstar,.bin,.hex,.txt"></label>
       <p class="hint" id="ambe-state">Using silence frames.</p>
     </div>
+    <div id="voice-auto" hidden>
+      <p class="small"><b>Automatic RX mode detection.</b> All five receivers run on the same discriminator audio; the scanner locks onto the mode with validated headers. PTT uses the detected mode; configure each mode in its own tab first.</p>
+      <p class="hint" id="auto-state">Listening for a mode…</p>
+    </div>
     <div id="voice-p25" hidden>
       <p class="small"><b>P25 Phase 1 voice.</b> IMBE 7200x4400, 18-byte frames with FEC, encoded and decoded by blip25 in dv8. NAC, source/destination IDs and group/private LC are sent.</p>
       <label class="row">Frame source
@@ -147,6 +152,7 @@ __DV8_STYLE__
       <li><b>D-STAR</b>: header, voice frames, slow data and EOT, live AMBE voice via xombe, raw 72-bit import.</li>
       <li><b>YSF / C4FM</b>: System Fusion V/D Mode 1 framing, FICH, CSD callsigns, live AMBE voice via xombe, raw 72-bit import.</li>
       <li><b>P25</b>: Phase 1 C4FM, NAC, LDU1/LDU2, RS/Hamming link control, IMBE 7200 voice; TDU terminator.</li>
+      <li><b>AUTO</b>: all five receivers run in parallel on RX; validated headers lock the scanner, and PTT follows the detected mode.</li>
     </ul>
     <p class="small legal">Voice codecs: Codec2 (M17), xombe AMBE (DMR/D-STAR/YSF) and blip25 IMBE (P25), all bundled in dv8. Private licensed amateur use; operating a transmitter requires a licence appropriate to your band and mode.</p>
   </section>
