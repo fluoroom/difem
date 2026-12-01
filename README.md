@@ -25,7 +25,7 @@ serial DTR/RTS ─────────────────────�
    ./scripts/build-web.sh
    ```
 
-   This produces a single self-contained file: **`dist/difem.html`** (~1.07 MB,
+   This produces a single self-contained file: **`dist/difem.html`** (~1.08 MB,
    engine wasm (AMBE module and P25 IMBE included) base64-inlined, no network
    access at runtime).
 
@@ -42,6 +42,13 @@ serial DTR/RTS ─────────────────────�
    ```bash
    python3 -m http.server 8000
    # open http://localhost:8000/dist/difem.html
+   ```
+
+   or use the Docker stack described below:
+
+   ```bash
+   docker compose up -d --build
+   # open http://localhost:8080/
    ```
 
 3. **Enable audio**, pick the USB sound card input (radio discriminator/data out)
@@ -150,6 +157,31 @@ Platform constraints (measured on Chrome 156):
 * The page downmixes whatever the input device gives (often 44.1 kHz stereo) and
   runs the audio graph at 48 kHz, which Chrome resamples to the hardware.
 
+## Docker / static server
+
+The built page is also served by nginx from a small Compose stack. Build the
+page first (the image copies `dist/difem.html`), then:
+
+```bash
+docker compose up -d --build
+# open http://127.0.0.1:8080/
+```
+
+The container runs `nginx:1.29-alpine`, publishes to localhost only, uses a
+read-only root filesystem, gzips the page, sends no-cache/security headers and
+health-checks `/healthz`. Port and bind address are configurable:
+
+```bash
+DIFEM_PORT=9000 docker compose up -d
+DIFEM_BIND=0.0.0.0 docker compose up -d   # deliberately expose it to the LAN
+docker compose down
+```
+
+Use `localhost`, not a LAN IP, for Web Serial: browsers only treat `localhost`
+and HTTPS origins as secure contexts. Rebuild the image after `dist/difem.html`
+changes (`docker compose up -d --build`); `docker compose ps` shows the health
+state.
+
 ## Architecture
 
 ```
@@ -160,6 +192,9 @@ scripts/inline_web.py single-file assembler
 scripts/serve-web.py  source-page dev server (style.css + pkg/dv8.js + wasm)
 scripts/test-web.mjs  browser regression test (selftest + fake-mic live path)
 dist/difem.html       committed offline build
+Dockerfile            nginx image that serves the built page
+compose.yaml          localhost static server (read-only, health-checked)
+deploy/nginx.conf     gzip, cache and security headers
 dv8/                  engine submodule (all codecs, see dv8/README.md)
 THIRD_PARTY.md        license pointers
 ```

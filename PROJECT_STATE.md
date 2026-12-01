@@ -27,6 +27,11 @@ Evidence at this snapshot:
   the key-up delay ends fully unkeyed, P25 silence keys, and the console stays
   clean (`node scripts/test-web.mjs`). The source page also loads
   `style.css`/`pkg/dv8.js` over HTTP with the full stylesheet applied.
+* **Docker static server:** `docker compose up -d --build` builds an
+  `nginx:1.29-alpine` image, publishes it on localhost, and serves the committed
+  page with gzip and no-cache/security headers; `/healthz` reports healthy and
+  headless Chrome loads the wasm and styles from the container with no console
+  errors.
 * **Engine suite:** 134 tests pass in `dv8` (`cargo test --workspace`).
 * **Native round-trip:** `dv8 selftest` passes all five modes with audio RMS
   checks; `dv8 mod`/`demod --voice-out` encode and decode voice WAVs.
@@ -110,6 +115,7 @@ alone leaves the transmitter keyed and breaks later overs.
 | Live capture → `process_rx` (fake mic DMR, sync + decoded voice + AUTO) | Chrome 156 headless | pass |
 | PTT key/unkey, two overs, quick tap, P25 silence | Chrome 156 headless | pass |
 | Source page CSS/JS/wasm over HTTP | Chrome 156 headless + `serve-web.py` | pass |
+| Docker Compose static server (gzip, health, browser load) | Docker 29 / nginx 1.29-alpine | pass |
 | AMBE round-trip (xombe wasm, DMR/YSF + D-STAR) | Node + Chrome, no hardware | pass |
 | P25 IMBE round-trip + golden LDUs | Node/CLI/Chrome, no hardware | pass |
 | Visual layout | Chrome 156 headless screenshot, 1500×1100 | reviewed |
@@ -193,6 +199,9 @@ difem/
   scripts/inline_web.py
   scripts/serve-web.py      source-page dev server
   scripts/test-web.mjs      browser regression test
+  Dockerfile                nginx image for the built page
+  compose.yaml              localhost static server
+  deploy/nginx.conf         gzip/cache/security headers
   dv8/                      engine submodule (all codecs, own docs)
 ```
 
