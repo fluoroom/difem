@@ -241,6 +241,10 @@ async function testOfflinePage() {
     check('offline page applies its styles', styles.rules > 40 && styles.radius === '14px',
       `${styles.sheets} sheet(s), ${styles.rules} rules, panel radius ${styles.radius}`);
     const result = await b.waitFor("document.body.dataset.selftest || ''", 180000, 'engine self-test');
+    const seeded = await b.eval(`['input-device', 'output-device', 'monitor-device']
+      .map(id => document.getElementById(id).options.length)`);
+    check('device selects are populated before permission', seeded.every(n => n >= 1), `options=${seeded.join(',')}`);
+
     await b.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     const narrow = await b.eval('({ scrollWidth: document.documentElement.scrollWidth, innerWidth })');
     await b.send('Emulation.clearDeviceMetricsOverride');
@@ -262,6 +266,33 @@ async function testLiveCapture(wav) {
   try {
     await b.waitFor("document.body?.dataset.engine === 'ready'", 30000, 'engine ready');
     await b.eval("document.querySelector('#audio-start').click()");
+    await b.waitFor("!!(window.difem.state.ctx && window.difem.state.monitor)", 15000, 'audio graph');
+    const devices = await b.eval(`(() => ({
+      inputs: document.querySelector('#input-device').options.length,
+      outputs: document.querySelector('#output-device').options.length,
+      monitors: document.querySelector('#monitor-device').options.length,
+      separate: !!(window.difem.state.monCtx && window.difem.state.monCtx !== window.difem.state.ctx),
+      monitorNode: !!window.difem.state.monitor,
+      status: document.querySelector('#audio-state').textContent,
+    }))()`);
+    check('device lists populate after Enable audio', devices.inputs > 1 && devices.outputs > 1 && devices.monitors > 1,
+      `inputs=${devices.inputs}, outputs=${devices.outputs}, monitors=${devices.monitors}`);
+    check('monitor has an independent output context', devices.separate && devices.monitorNode,
+      `separate=${devices.separate}, node=${devices.monitorNode}`);
+    check('audio status names the selected devices', devices.status.includes('monitor:'), devices.status);
+
+    const monitorPick = await b.eval(`(async () => {
+      const s = document.querySelector('#monitor-device');
+      if (s.options.length < 2) return { skipped: true };
+      s.value = s.options[1].value;
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise(r => setTimeout(r, 300));
+      return { value: s.value, setting: window.difem.state.settings.monitor,
+               status: document.querySelector('#audio-state').textContent };
+    })()`);
+    check('monitor device selection is applied', monitorPick.skipped || monitorPick.setting === monitorPick.value,
+      JSON.stringify(monitorPick));
+
     await b.waitFor(`(() => {
       const st = JSON.parse(window.difem.state.engine.status());
       return st.detected === 'DMR' && st.framesOk > 0 && window.difem.state.voiceCount > 0;

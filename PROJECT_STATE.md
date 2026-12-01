@@ -35,8 +35,9 @@ Evidence at this snapshot:
 * **Engine suite:** 134 tests pass in `dv8` (`cargo test --workspace`).
 * **Native round-trip:** `dv8 selftest` passes all five modes with audio RMS
   checks; `dv8 mod`/`demod --voice-out` encode and decode voice WAVs.
-* **UI:** dark single-page layout, device/serial selection, per-mode config,
-  live meters, event log, frame export, calibration tone, offline build.
+* **UI:** dark single-page layout, radio/monitor device selection, serial
+  selection, per-mode config, live meters, event log, frame export, calibration
+  tone, offline build.
 
 ## 2. What the page does
 
@@ -45,7 +46,8 @@ Evidence at this snapshot:
 | Offline single-file page (`file://`, no network) | working |
 | wasm engine load (`--target no-modules`, base64 wasm) | working |
 | Audio capture (Web Audio + AudioWorklet, 48 kHz graph) | working (fake-device tested; real radio pending) |
-| Audio playback (AudioWorklet queue, output device via `setSinkId`) | working |
+| Audio playback (AudioWorklet queue, radio output and monitor output on separate AudioContexts via `setSinkId`) | working (fake-device tested) |
+| Device selection: radio input, radio output, monitor output; labels after permission, hot-plug refresh | working |
 | Web Serial port selection, DTR/RTS PTT, fail-safe line low | working (untested with a physical adapter) |
 | Key-up delay / TX tail control | working |
 | M17 microphone → Codec2 3200 → TX | working in loopback and self-test |
@@ -116,6 +118,7 @@ alone leaves the transmitter keyed and breaks later overs.
 | PTT key/unkey, two overs, quick tap, P25 silence | Chrome 156 headless | pass |
 | Source page CSS/JS/wasm over HTTP | Chrome 156 headless + `serve-web.py` | pass |
 | Docker Compose static server (gzip, health, browser load) | Docker 29 / nginx 1.29-alpine | pass |
+| Device lists + independent monitor output | Chrome 156 headless | pass |
 | AMBE round-trip (xombe wasm, DMR/YSF + D-STAR) | Node + Chrome, no hardware | pass |
 | P25 IMBE round-trip + golden LDUs | Node/CLI/Chrome, no hardware | pass |
 | Visual layout | Chrome 156 headless screenshot, 1500×1100 | reviewed |

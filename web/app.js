@@ -41,6 +41,7 @@
     micGain: 1,
     audio: null,
     ctx: null,
+    monCtx: null,
     capture: null,
     player: null,
     monitor: null,
@@ -70,6 +71,7 @@
     mode: 'm17',
     input: '',
     output: '',
+    monitor: '',
     pttLine: 'rts',
     txDelay: 250,
     txTail: 400,
@@ -148,6 +150,7 @@
     s.micGain = state.micGain;
     s.input = $('#input-device').value || s.input;
     s.output = $('#output-device').value || s.output;
+    s.monitor = $('#monitor-device').value || s.monitor;
     try { localStorage.setItem('difem.settings.v1', JSON.stringify(s)); } catch (_) {}
   }
 
@@ -245,7 +248,11 @@ registerProcessor('dv8-player', PlayerProcessor);
   async function ensureAudio() {
     if (state.ctx) {
       if (state.ctx.state === 'suspended') await state.ctx.resume();
+      if (state.monCtx && state.monCtx.state === 'suspended') await state.monCtx.resume();
       return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error('audio devices need a secure context: open http://localhost:8080 or an HTTPS origin, not a LAN HTTP address');
     }
     const ctx = new AudioContext({ sampleRate: SR, latencyHint: 'interactive' });
     await ctx.resume();
@@ -269,14 +276,29 @@ registerProcessor('dv8-player', PlayerProcessor);
 
     const player = new AudioWorkletNode(ctx, 'dv8-player', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
     player.connect(ctx.destination);
-    const monitor = new AudioWorkletNode(ctx, 'dv8-player', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
-    monitor.connect(ctx.destination);
+
+    // Decoded RX voice goes to its own AudioContext so the monitor device can
+    // be a speaker/headphone while the radio output stays on the modulator.
+    let monCtx = null;
+    try {
+      monCtx = new AudioContext({ sampleRate: SR, latencyHint: 'interactive' });
+      await monCtx.resume();
+      await monCtx.audioWorklet.addModule(workletUrl());
+      const monitor = new AudioWorkletNode(monCtx, 'dv8-player', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
+      monitor.connect(monCtx.destination);
+      state.monitor = monitor;
+    } catch (e) {
+      log('monitor output unavailable: ' + e.message, 'warn');
+      if (monCtx) { try { await monCtx.close(); } catch (_) {} }
+      monCtx = null;
+      state.monitor = null;
+    }
 
     state.ctx = ctx;
+    state.monCtx = monCtx;
     state.audio = { stream, src };
     state.capture = capture;
     state.player = player;
-    state.monitor = monitor;
     state.down = new Downsampler();
     capture.port.onmessage = (e) => onCapture(e.data);
 
@@ -284,11 +306,27 @@ registerProcessor('dv8-player', PlayerProcessor);
     if (outputId && ctx.setSinkId) {
       try { await ctx.setSinkId(outputId); } catch (e) { log('output selection failed: ' + e.message, 'warn'); }
     }
+    const monitorId = state.settings.monitor || $('#monitor-device').value || '';
+    if (monCtx && monitorId && monCtx.setSinkId) {
+      try { await monCtx.setSinkId(monitorId); } catch (e) { log('monitor selection failed: ' + e.message, 'warn'); }
+    }
+
     $('#audio-start').textContent = 'Audio running';
     $('#audio-start').disabled = true;
-    $('#audio-state').textContent = 'Audio running at 48 kHz. Input: ' + (inputId || 'default') + '.';
-    log('audio started at ' + ctx.sampleRate + ' Hz', 'ok');
     await refreshDevices();
+    $('#audio-state').textContent = audioStatusText();
+    log('audio started at ' + ctx.sampleRate + ' Hz', 'ok');
+  }
+
+  function audioStatusText() {
+    const label = (id, fallback) => {
+      const sel = $(id);
+      const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
+      return opt && opt.textContent ? opt.textContent : fallback;
+    };
+    return 'Audio running at 48 kHz · input: ' + label('#input-device', 'default')
+      + ' · radio out: ' + label('#output-device', 'default')
+      + ' · monitor: ' + (state.monCtx ? label('#monitor-device', 'system default') : 'unavailable');
   }
 
   async function switchInput(deviceId) {
@@ -317,6 +355,8 @@ registerProcessor('dv8-player', PlayerProcessor);
     const outputs = devices.filter(d => d.kind === 'audiooutput');
     fillSelect($('#input-device'), inputs, state.settings.input, 'Default input');
     fillSelect($('#output-device'), outputs, state.settings.output, 'Default output');
+    fillSelect($('#monitor-device'), outputs, state.settings.monitor, 'System default output');
+    if (state.ctx) $('#audio-state').textContent = audioStatusText();
   }
 
   function fillSelect(sel, devices, selected, fallback) {
@@ -1314,28 +1354,70 @@ registerProcessor('dv8-player', PlayerProcessor);
     return out;
   }
 
+  function seedDeviceSelects() {
+    fillSelect($('#input-device'), [], '', state.settings.input ? 'Saved input · enable audio' : 'Default input');
+    fillSelect($('#output-device'), [], '', state.settings.output ? 'Saved output · enable audio' : 'Default output');
+    fillSelect($('#monitor-device'), [], '', state.settings.monitor ? 'Saved monitor · enable audio' : 'System default output');
+  }
+
   function bindUi() {
     $$('.mode-tab').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
+    seedDeviceSelects();
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      $('#audio-state').textContent = 'Audio devices need a secure context (localhost or HTTPS). Open http://localhost:8080, not a LAN HTTP address.';
+    }
     $('#apply-config').addEventListener('click', () => applyConfig(true));
     $('#audio-start').addEventListener('click', async () => {
-      try { await ensureAudio(); } catch (e) { log('audio: ' + e.message, 'bad'); }
+      try {
+        await ensureAudio();
+      } catch (e) {
+        $('#audio-state').textContent = 'Audio start failed: ' + e.message;
+        log('audio: ' + e.message, 'bad');
+      }
     });
     $('#refresh-devices').addEventListener('click', refreshDevices);
+    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+      navigator.mediaDevices.addEventListener('devicechange', () => { refreshDevices(); });
+    }
     $('#input-device').addEventListener('change', async (e) => {
       state.settings.input = e.target.value;
       saveSettings();
       if (!state.ctx) return;
-      try { await switchInput(state.settings.input); }
-      catch (err) { log('input switch failed: ' + err.message, 'bad'); }
+      try {
+        await switchInput(state.settings.input);
+        $('#audio-state').textContent = audioStatusText();
+      } catch (err) {
+        $('#audio-state').textContent = 'Input switch failed: ' + err.message;
+        log('input switch failed: ' + err.message, 'bad');
+      }
     });
     $('#output-device').addEventListener('change', async (e) => {
       state.settings.output = e.target.value;
       saveSettings();
-      if (!state.ctx || !state.ctx.setSinkId) return;
+      if (!state.ctx) return;
+      if (!state.ctx.setSinkId) {
+        log('this browser cannot switch output devices', 'warn');
+        return;
+      }
       try {
         await state.ctx.setSinkId(state.settings.output);
-        log('output device changed', 'ok');
+        $('#audio-state').textContent = audioStatusText();
+        log('radio output device changed', 'ok');
       } catch (err) { log('output switch failed: ' + err.message, 'bad'); }
+    });
+    $('#monitor-device').addEventListener('change', async (e) => {
+      state.settings.monitor = e.target.value;
+      saveSettings();
+      if (!state.monCtx) return;
+      if (!state.monCtx.setSinkId) {
+        log('this browser cannot switch monitor devices', 'warn');
+        return;
+      }
+      try {
+        await state.monCtx.setSinkId(state.settings.monitor);
+        $('#audio-state').textContent = audioStatusText();
+        log('monitor output device changed', 'ok');
+      } catch (err) { log('monitor switch failed: ' + err.message, 'bad'); }
     });
     $('#serial-connect').addEventListener('click', connectSerial);
     $('#serial-disconnect').addEventListener('click', disconnectSerial);
