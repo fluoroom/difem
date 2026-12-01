@@ -933,15 +933,6 @@ registerProcessor('dv8-player', PlayerProcessor);
     state.settings.mode = state.mode;
     setMode(state.mode);
     try {
-      if (window.__DV8_AMBE_B64) {
-        try {
-          state.ambe = new AmbeCodec(base64ToBytes(window.__DV8_AMBE_B64));
-          state.ambeSource = 'live';
-          log('xombe AMBE voice codec loaded (MIT; AMBE patents apply)', 'warn');
-        } catch (e) {
-          log('AMBE codec failed: ' + e.message, 'bad');
-        }
-      }
       const b64 = window.__DV8_WASM_B64;
       if (!b64) throw new Error('wasm payload missing (build the page with scripts/build-web.sh)');
       const bytes = base64ToBytes(b64);
@@ -951,6 +942,13 @@ registerProcessor('dv8-player', PlayerProcessor);
       state.wasm = wasm_bindgen;
       state.engine = new state.wasm.Engine();
       state.codec = new state.wasm.Codec2Vocoder();
+      try {
+        state.ambe = new AmbeCodec(state.engine.ambe_wasm());
+        state.ambeSource = 'live';
+        log('xombe AMBE codec loaded from dv8', 'warn');
+      } catch (e) {
+        log('AMBE codec failed: ' + e.message, 'bad');
+      }
       $('#version').textContent = state.engine.version();
       $('#engine-state').textContent = 'engine loaded · ' + (state.wasmBytesKb || '') + 'wasm ready';
       document.body.dataset.engine = 'ready';

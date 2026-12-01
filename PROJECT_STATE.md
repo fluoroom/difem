@@ -10,17 +10,18 @@ the radio over a serial DTR/RTS line, sends 4FSK/GMSK audio into the radio's
 9600 baud data port, and decodes the discriminator audio coming back. Voice is
 decoded live for M17 (Codec2) and for DMR, D-STAR and YSF (xombe AMBE). The
 `dist/difem.html` file is a single offline HTML page (~668 KB) with the engine
-wasm, Codec2 and the xombe AMBE wasm inlined.
+wasm (AMBE module bytes included) inlined.
 
 Evidence at this snapshot:
 
 * **Browser self-test passes all four modes from `file://`** in headless
   Chrome 156, including decoded voice:
-  `M17: PASS (voice 207, audio RMS 3827)`, `DMR: PASS (voice 354, RMS 3885)`,
+  `M17: PASS (voice 207, audio RMS 3827)`, `DMR: PASS (voice 417, RMS 4769)`,
   `DSTAR: PASS (voice 403, RMS 5176)`, `YSF: PASS (voice 205, RMS 4769)`;
   `data-selftest="pass"`.
-* **Engine suite:** 118 tests pass in `dv8` (`cargo test --workspace`).
-* **Native round-trip:** `dv8 selftest` passes M17, DMR, D-STAR and YSF.
+* **Engine suite:** 122 tests pass in `dv8` (`cargo test --workspace`).
+* **Native round-trip:** `dv8 selftest` passes M17, DMR, D-STAR and YSF with
+  audio RMS checks; `dv8 mod`/`demod --voice-out` encode and decode voice WAVs.
 * **UI:** dark single-page layout, device/serial selection, per-mode config,
   live meters, event log, frame export, calibration tone, offline build.
 
@@ -93,10 +94,10 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
 
 ## 5. Known limitations
 
-1. **AMBE is patent-encumbered.** The engine remains codec-agnostic; this
-   frontend bundles xombe (MIT, reverse-engineered, not DVSI-licensed) for live
-   DMR/D-STAR/YSF voice. That is a deliberate patent-risk decision, documented
-   in `web/ambe.NOTICE`. The CLI sends silence/imported frames only.
+1. **AMBE lives in dv8.** The engine now carries xombe (MIT) in `dv8-ambe`;
+   this page loads the module with `engine.ambe_wasm()`. AMBE/AMBE+2 are DVSI
+   patents and xombe is an independent reverse-engineered implementation; see
+   `dv8/THIRD_PARTY.md`. The mode layer remains codec-agnostic.
 2. **DMR is not a full Tier II subscriber yet.** No CACH, no embedded LC, no
    A–F superframe; the TX sends the voice sync every burst and repeats the Voice
    LC header twice for acquisition. A commercial radio may still unmute with the
@@ -136,9 +137,8 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
    low-deviation operation, V/D Mode 2 and voice-FR/data-FR.
 6. **UI polish**: waterfall/constellation, per-mode presets, saved device
    presets, better mobile layout, keyboard shortcut help.
-7. **AMBE options**: xombe covers live voice in the page; a DVSI dongle or a
-   licensed encoder can replace it behind the same frontend boundary. A native
-   CLI codec path is not implemented.
+7. **AMBE options**: xombe covers live voice in the page and CLI; a DVSI codec
+   or dongle can replace it behind the same `dv8-ambe` API.
 8. **CI**: headless Chrome self-test in CI, wasm size budget, clippy/fmt.
 
 ## 7. Repository state
@@ -152,13 +152,9 @@ difem/
   web/app.js                UI, audio, PTT, selftest
   web/style.css
   web/pkg/                  generated (gitignored)
-  web/ambe.wasm             xombe AMBE codec (committed)
-  web/ambe.LICENSE/NOTICE   xombe MIT + patent notice
   scripts/build-web.sh
-  scripts/build-ambe.sh     reproducible xombe wasm build (Docker)
-  scripts/ambe_shim.c       C ABI for the AMBE wasm
   scripts/inline_web.py
-  dv8/                      engine submodule (own README/PROJECT_STATE)
+  dv8/                      engine submodule (AMBE codec, own docs)
 ```
 
 `refs/`, `tools/`, `web/pkg/` and `.cargo/` are development artifacts and are
@@ -168,10 +164,10 @@ repository is a frontend and a build.
 ## 8. Legal
 
 * difem: MIT OR Apache-2.0.
-* The page bundles Codec2 (LGPL-2.1) for M17 voice and xombe (MIT) for DMR,
-  D-STAR and YSF voice.
-* AMBE/AMBE+2 are patented by DVSI. xombe is reverse-engineered and not
-  DVSI-licensed; bundling it is a patent-risk decision. See `web/ambe.LICENSE`,
-  `web/ambe.NOTICE` and `THIRD_PARTY.md`.
+* Codec2 (LGPL-2.1, via `dv8-wasm`) and xombe (MIT, via `dv8-ambe`) provide
+  voice.
+* AMBE/AMBE+2 are patented by DVSI; xombe is an independent reverse-engineered
+  implementation. See `dv8/THIRD_PARTY.md` and
+  `dv8/crates/dv8-ambe/vendor/xombe/LICENSE`.
 * Operating a transmitter requires an appropriate licence and mode
   authorisation; the software cannot grant that.

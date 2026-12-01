@@ -85,7 +85,7 @@ __DV8_STYLE__
       <div class="meter"><div id="mic-level" class="meter-fill"></div></div>
     </div>
     <div id="voice-ambe" hidden>
-      <p class="small"><b>AMBE voice codec.</b> DMR, D-STAR and YSF voice is encoded/decoded by <b>xombe</b> (MIT, reverse-engineered). AMBE+2 is patented by DVSI and xombe is not DVSI-licensed; use accordingly. The transmitter always sends valid framing, headers/IDs/callsigns and FM deviation.</p>
+      <p class="small"><b>AMBE voice codec.</b> DMR, D-STAR and YSF voice is encoded and decoded by <b>xombe</b> (MIT), built into the dv8 engine. The transmitter sends valid framing, headers/IDs/callsigns and FM deviation.</p>
       <label class="row">Frame source
         <select id="ambe-source">
           <option value="live">Live microphone (AMBE encoder)</option>
@@ -136,7 +136,7 @@ __DV8_STYLE__
       <li><b>D-STAR</b>: header, voice frames, slow data and EOT, live AMBE voice via xombe, raw 72-bit import.</li>
       <li><b>YSF / C4FM</b>: System Fusion V/D Mode 1 framing, FICH, CSD callsigns, live AMBE voice via xombe, raw 72-bit import.</li>
     </ul>
-    <p class="small legal">AMBE+2 is patented (DVSI). This project bundles <b>xombe</b> (MIT, reverse-engineered, not DVSI-licensed) to encode and decode AMBE voice; use is your patent-risk decision. M17/Codec2 is open. Operating a transmitter requires a licence appropriate to your band and mode.</p>
+    <p class="small legal">AMBE voice via <b>xombe</b> (MIT), bundled in dv8. M17/Codec2 is open. Private licensed amateur use; operating a transmitter requires a licence appropriate to your band and mode.</p>
   </section>
 </main>
 
@@ -145,7 +145,6 @@ __DV8_STYLE__
   <span id="engine-state">engine not loaded</span>
 </footer>
 
-<script>__DV8_AMBE_B64__</script>
 <script>__DV8_WASM_B64__</script>
 <script>__DV8_WASM_GLUE__</script>
 <script>__DV8_APP__</script>
