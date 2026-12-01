@@ -1,0 +1,211 @@
+# difem
+
+**difem is a browser-based digital voice transceiver for analog radios.**
+It turns the audio from a radio's 9600 baud / discriminator port into M17, DMR
+and D-STAR, and synthesises the audio that goes back into the radio's modulator.
+No SDR, no hotspot, no network: the radio is the RF front end and the engine is
+the modem.
+
+The DSP engine lives in the [`dv8`](dv8) submodule and is reusable on its own
+(Rust, wasm, CLI, future frontends). This repository is the page and the build,
+plus a native CLI in the engine.
+
+```
+mic/line ──► Web Audio ──► dv8 wasm ──► 4FSK/GMSK audio ──► radio 9600 data in
+                                     ◄── discriminator audio ◄── radio 9600 data out
+serial DTR/RTS ─────────────────────► PTT (optocoupler/NPN)
+```
+
+## Quick start
+
+1. **Build the page** (requires Rust, the `wasm32-unknown-unknown` target,
+   `wasm-bindgen` 0.2.130 and Python 3):
+
+   ```bash
+   ./scripts/build-web.sh
+   ```
+
+   This produces a single self-contained file: **`dist/difem.html`** (~400 KB,
+   wasm inlined as base64, no network access at runtime).
+
+2. **Open it** in Chrome or Edge:
+
+   ```bash
+   chrome dist/difem.html
+   ```
+
+   `file://` works (Web Serial and WebAssembly are available), but the browser's
+   serial permission may not persist between reloads. For a more predictable
+   setup serve the folder over localhost:
+
+   ```bash
+   python3 -m http.server 8000
+   # open http://localhost:8000/dist/difem.html
+   ```
+
+3. **Enable audio**, pick the USB sound card input (radio discriminator/data out)
+   and output (radio modulator/data in).
+
+4. **Connect serial** if you have a DTR/RTS PTT interface, choose the line, and
+   use **Test PTT** to verify.
+
+5. Choose a mode, configure callsigns / colour code / IDs, set the TX level, then
+   hold the **PTT** button or the space bar.
+
+6. Press **Run engine self-test** to verify the wasm build on the spot. The page
+   runs the same loopback for M17, DMR and D-STAR.
+
+## Radio wiring
+
+The engine expects the **flat, unfiltered discriminator output** and the
+**direct modulator input** of a radio's 9600 baud data port — the same signals a
+TNC or a hotspot uses. Do not use the 1200 baud de-emphasised pin.
+
+**Yaesu FTM-150** (10-pin mini-DIN DATA jack — *not* the common 6-pin):
+
+| Pin | Signal | Use |
+|---|---|---|
+| 1 | PKD | TX audio into the modulator (from the PC output) |
+| 2 | GND | ground |
+| 3 | PKS / PTT | ground to transmit |
+| 4 | RX 9600 | flat discriminator output (to the PC input) |
+| 5 | RX 1200 | de-emphasised, **do not use** |
+| 6 | PK SQL | squelch status (optional) |
+| 7–10 | TXD/RXD/CTS/RTS | programming/clone, not audio |
+
+Set **menu 46 DATA SPEED = 9600**, select the correct DATA BAND, and open the
+squelch. The matching adapter is Yaesu CT-164/CT-167 or a 6-pin-to-10-pin cable
+such as the Masters DIN6-164. Levels are not published by Yaesu; generic 9600
+ports expect roughly 0.5–2 V p-p into ~10 kΩ on TX and deliver 0.15–1 V p-p on
+RX. Always calibrate.
+
+Other radios differ: Kenwood, Icom and Yaesu use different mini-DIN pinouts and
+some only offer 1200 baud. Verify your manual before connecting anything.
+
+**PTT** is a separate USB-serial adapter (or the radio's CAT/CI-V port) keyed by
+DTR or RTS. Use an optocoupler or NPN transistor; never connect RS-232 voltage
+levels to the radio. The page forces both lines inactive when the port opens and
+after every transmission.
+
+## Calibration
+
+1. Set **TX level** to 0.5. Transmit the **1 kHz line-up tone** and measure the
+   deviation with the radio's service menu or a second receiver. Aim for about
+   2.4 kHz (the DMR/M17 symbol deviation is 1.944/2.4 kHz; the tone is a rough
+   line-up, not a substitute for a deviation meter).
+2. Adjust the TX level until the deviation is right and the radio does not clip.
+   A too-high level splatters; a too-low level loses range.
+3. Watch the **input level** meter while receiving a known signal. Around
+   −20 to −6 dBFS is comfortable; the slicer is amplitude-agnostic but clipping
+   is not.
+4. If the receiver shows "inverted", the radio's discriminator or your sound
+   card inverts polarity; the engine resolves it from the sync/FEC, so no action
+   is needed.
+
+## Modes: what actually works
+
+| Mode | Voice TX | Voice RX | Framing / metadata |
+|---|---|---|---|
+| **M17** | live microphone via Codec2 3200 | decoded to the speaker | LSF, callsigns, text META, stream, EOT |
+| **DMR** | silence or imported 72-bit AMBE frames | frames exported as hex, no decoder | colour code, slot, TG/ID, Voice LC header, terminator |
+| **D-STAR** | silence or imported 72-bit AMBE frames | frames exported as hex, no decoder | callsigns, repeater fields, header, slow data, EOT |
+
+**AMBE+2 is patented and not included.** This is the honest boundary of a
+software-only project: you can key a radio, send a valid header and IDs, keep a
+receiver unmuted with the canonical silence frames, and replay captured or
+licensed 72-bit frames — but you cannot synthesise new AMBE voice without a
+licensed encoder or a hardware vocoder. M17 is the open-voice path and works out
+of the box.
+
+For DMR/D-STAR import, use 9-byte (72-bit) frames: binary `.air`/`.dstar`
+records or 18-hex-digit lines. The AMBE 8-byte `.amb`/`.dmb` format stores the
+49-bit parameters and needs FEC to become a 72-bit codeword; that conversion is
+not implemented.
+
+## Offline use
+
+`dist/difem.html` is fully self-contained: the wasm is base64-inlined, the
+audio worklet is loaded from a `data:` URL, CSS and JS are inline, and there are
+no module imports or network requests. Copy it to a USB stick and open it on a
+machine with Chrome/Edge and a sound card.
+
+Platform constraints (measured on Chrome 156):
+
+* Chrome/Edge desktop only for Web Serial; Firefox/Safari lack it.
+* `file://` is a secure context for Web Serial, but permissions may reset on
+  reload; localhost is safer.
+* No ES modules, `fetch()` of local files, `SharedArrayBuffer` or blob worklets
+  from `file://` — the build avoids all of them.
+* The page downmixes whatever the input device gives (often 44.1 kHz stereo) and
+  runs the audio graph at 48 kHz, which Chrome resamples to the hardware.
+
+## Architecture
+
+```
+web/                  page sources (index.html, app.js, style.css)
+web/pkg/              generated wasm-bindgen output (gitignored)
+scripts/build-web.sh  build + inline
+scripts/inline_web.py single-file assembler
+dist/difem.html       committed offline build
+dv8/                  engine submodule (see dv8/README.md)
+```
+
+The page only speaks to `dv8-wasm`:
+
+* `process_rx(Float32Array)` — 48 kHz discriminator audio;
+* `pull_tx(Float32Array)` — 48 kHz modulator audio;
+* `key`, `push_codec2`, `push_ambe`, `end_over`;
+* `poll()` / `status()` — JSON events and meters.
+
+Audio capture and playback use two `AudioWorklet`s (capture → main thread → wasm;
+wasm → main thread → player). PTT is Web Serial `setSignals({requestToSend})` or
+`{dataTerminalReady}`. The page's key-up delay lets the radio settle before the
+preamble, and the TX tail flushes the terminator/EOT before the PTT line drops.
+
+## Development
+
+```bash
+# engine tests and native round-trip
+cd dv8 && cargo test --workspace && cargo run -p dv8-cli -- selftest
+
+# page build
+./scripts/build-web.sh
+
+# headless browser self-test (no audio hardware needed)
+google-chrome-stable --headless=new --no-sandbox \
+  --user-data-dir=/tmp/difem-chrome --allow-file-access-from-files \
+  --virtual-time-budget=60000 --dump-dom \
+  "file://$PWD/dist/difem.html?selftest=1" | grep data-selftest
+```
+
+The selftest runs the wasm engine against itself for all three modes and reports
+headers/voice frames. A release build is fast enough to run well ahead of real
+time.
+
+## Legal
+
+* difem and dv8: MIT OR Apache-2.0.
+* Codec2: LGPL-2.1; the pure-Rust Codec2 crate is compiled into the wasm/CLI
+  frontends.
+* AMBE+2 is patented by DVSI; no encoder or decoder is shipped. Transmitting on
+  amateur or licensed bands requires the appropriate licence and mode
+  authorisation. You are responsible for the RF you emit.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| No devices in the lists | Click **Enable audio** and grant microphone permission; labels need permission |
+| Wasm does not load | Open `dist/difem.html`, not the source `web/index.html`; check the browser console |
+| Web Serial missing | Use Chrome/Edge desktop, not Firefox/Safari; localhost if `file://` misbehaves |
+| Radio keys but no decode | TX level, DATA SPEED=9600, squelch open, flat (9600) pin not the 1200 pin |
+| Decodes but audio is silent | DMR/D-STAR have no AMBE decoder; M17 needs a Codec2-sized 8 kHz mic path |
+| Inverted/no sync | Try the other polarity; the engine normally resolves it, but a very low level can prevent it |
+| PTT never releases | The page forces both lines low on open and after every over; unplug the adapter if a driver latches |
+
+## Credits
+
+Protocol facts and field layouts come from the M17 specification and libm17, ETSI
+TS 102 361, and the MMDVM / DStarRepeater / dsd-fme / OP25 ecosystem. The
+implementation is independent; see `dv8/PROJECT_STATE.md` for the verification
+record.

@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>difem — digital voice transceiver</title>
+<style>
+__DV8_STYLE__
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>difem</h1>
+    <span class="tag">dv8 engine · discriminator audio · no SDR</span>
+  </div>
+  <nav class="modes" id="mode-tabs">
+    <button class="mode-tab active" data-mode="m17">M17</button>
+    <button class="mode-tab" data-mode="dmr">DMR</button>
+    <button class="mode-tab" data-mode="dstar">D-STAR</button>
+  </nav>
+  <div class="status-strip">
+    <span class="chip" id="chip-mode">M17</span>
+    <span class="chip" id="chip-rx">RX idle</span>
+    <span class="chip" id="chip-tx">TX idle</span>
+    <span class="chip" id="chip-ptt">PTT manual</span>
+  </div>
+  <button id="ptt-btn" class="ptt" title="Hold to transmit (space)">PTT</button>
+</header>
+
+<main>
+  <section class="panel devices">
+    <h2>Devices &amp; keying</h2>
+    <label class="row">Radio input <select id="input-device"></select></label>
+    <label class="row">Radio output <select id="output-device"></select></label>
+    <div class="row buttons">
+      <button id="audio-start">Enable audio</button>
+      <button id="refresh-devices" class="ghost">Refresh</button>
+    </div>
+    <p class="hint" id="audio-state">Audio is off. Click Enable audio to grant access.</p>
+
+    <hr>
+    <label class="row">Serial port <span id="serial-state" class="mono">not connected</span></label>
+    <div class="row buttons">
+      <button id="serial-connect">Connect serial</button>
+      <button id="serial-disconnect" class="ghost">Disconnect</button>
+      <button id="ptt-test" class="ghost">Test PTT</button>
+    </div>
+    <label class="row">PTT line
+      <select id="ptt-line">
+        <option value="rts">RTS</option>
+        <option value="dtr">DTR</option>
+        <option value="manual">Manual (no serial)</option>
+      </select>
+    </label>
+    <div class="row two">
+      <label>Key-up delay <input id="tx-delay" type="number" min="0" max="2000" step="10"> ms</label>
+      <label>TX tail <input id="tx-tail" type="number" min="50" max="3000" step="10"> ms</label>
+    </div>
+    <p class="hint">DTR/RTS keying: use an optocoupler or NPN transistor. Never connect RS-232 voltages to the radio. The line is forced low when the port opens.</p>
+  </section>
+
+  <section class="panel config">
+    <h2>Mode configuration</h2>
+    <div id="mode-config"></div>
+    <hr>
+    <label class="row">TX level <input id="tx-gain" type="range" min="0.02" max="1" step="0.01"> <span id="gain-value" class="mono">0.50</span></label>
+    <div class="row buttons">
+      <button id="tone-btn" class="ghost">1 kHz line-up tone</button>
+      <button id="apply-config">Apply</button>
+    </div>
+    <p class="hint">Start near 0.5 and adjust for roughly 2.4 kHz deviation on the radio's data input. Use the radio's deviation meter or a second receiver.</p>
+    <details>
+      <summary>Radio wiring (Yaesu FTM-150 example)</summary>
+      <p class="small">FTM-150 DATA jack is a <b>10-pin mini-DIN</b>, not the common 6-pin: pin 1 PKD (TX audio in), pin 2 GND, pin 3 PKS/PTT (ground to transmit), pin 4 RX 9600 (flat discriminator out), pin 5 RX 1200, pins 7-10 programming. Set menu 46 DATA SPEED = 9600 and open the squelch. Other radios differ; verify your manual.</p>
+    </details>
+  </section>
+
+  <section class="panel voice">
+    <h2>Voice source</h2>
+    <div id="voice-m17">
+      <p class="small">M17 uses open <b>Codec2 3200</b>; the microphone is encoded in the page. Live voice works.</p>
+      <label class="row">Mic gain <input id="mic-gain" type="range" min="0" max="4" step="0.05"> <span id="mic-gain-value" class="mono">1.00</span></label>
+      <div class="meter"><div id="mic-level" class="meter-fill"></div></div>
+    </div>
+    <div id="voice-ambe" hidden>
+      <p class="small"><b>AMBE is not encoded here.</b> DMR/D-STAR voice needs 72-bit frames from a licensed encoder, a radio capture, or the canonical silence frame. The transmitter always sends a valid header, IDs and FM deviation.</p>
+      <label class="row">Frame source
+        <select id="ambe-source">
+          <option value="silence">Canonical silence frames</option>
+          <option value="import">Imported 72-bit frames (9-byte records / hex)</option>
+        </select>
+      </label>
+      <label class="row">Import file <input id="ambe-file" type="file" accept=".air,.dstar,.bin,.hex,.txt"></label>
+      <p class="hint" id="ambe-state">Using silence frames.</p>
+    </div>
+  </section>
+
+  <section class="panel rx">
+    <h2>Receiver</h2>
+    <div class="kv"><span>Mode</span><b id="rx-mode">M17</b></div>
+    <div class="kv"><span>State</span><b id="rx-state">idle</b></div>
+    <div class="kv"><span>Source</span><b id="hdr-src">—</b></div>
+    <div class="kv"><span>Destination</span><b id="hdr-dst">—</b></div>
+    <div class="kv"><span>Colour code / slot</span><b id="hdr-cc">—</b></div>
+    <div class="kv"><span>Frames</span><b id="voice-count">0</b></div>
+    <div class="kv"><span>SNR</span><b id="status-snr">—</b></div>
+    <div class="kv"><span>Bit errors</span><b id="status-ber">—</b></div>
+    <div class="meter"><div id="level-bar" class="meter-fill"></div></div>
+    <div class="kv small"><span>Input level</span><b id="level-db">—</b></div>
+    <div class="row buttons">
+      <button id="self-test">Run engine self-test</button>
+      <button id="frames-export" class="ghost">Save frames</button>
+    </div>
+    <div id="selftest-result" class="small"></div>
+    <div class="mono frame-hex" id="frame-hex"></div>
+  </section>
+
+  <section class="panel log-panel">
+    <h2>Event log</h2>
+    <div class="row buttons">
+      <button id="log-clear" class="ghost">Clear</button>
+      <a id="log-download" class="button ghost" download="difem-log.txt">Download</a>
+    </div>
+    <div id="log" class="log mono"></div>
+  </section>
+
+  <section class="panel help">
+    <h2>How this works</h2>
+    <p class="small">difem is <b>not</b> an SDR. The radio does the FM modulation and demodulation; this page feeds the radio's 9600 baud discriminator/data port with a 4FSK or GMSK audio waveform and decodes what comes back. The same <code>dv8</code> engine is reusable from Rust, a CLI, or another frontend.</p>
+    <ul class="small">
+      <li><b>M17</b>: full TX/RX with open Codec2 voice.</li>
+      <li><b>DMR</b>: voice bursts, Voice LC header and terminator, raw 72-bit AMBE import; no AMBE encoder or decoder.</li>
+      <li><b>D-STAR</b>: header, voice frames, slow data and EOT; raw 72-bit AMBE import; no AMBE encoder or decoder.</li>
+    </ul>
+    <p class="small legal">AMBE+2 is patented (DVSI). This project ships no AMBE encoder or decoder. M17/Codec2 is open. Operating a transmitter requires a licence appropriate to your band and mode.</p>
+  </section>
+</main>
+
+<footer>
+  <span>difem · dv8 <span id="version">—</span></span>
+  <span id="engine-state">engine not loaded</span>
+</footer>
+
+<script>__DV8_WASM_B64__</script>
+<script>__DV8_WASM_GLUE__</script>
+<script>__DV8_APP__</script>
+</body>
+</html>

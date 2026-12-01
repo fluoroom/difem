@@ -1,0 +1,12 @@
+# development artifacts (extracted specs, reference clones, tool binaries)
+/refs/
+/tools/
+/.cargo/
+/node_modules/
+
+# generated wasm bindings; the single-file build in dist/ is committed
+/web/pkg/
+
+# editor / OS noise
+.DS_Store
+*.swp
