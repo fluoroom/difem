@@ -1,0 +1,3 @@
+[submodule "dv8"]
+	path = dv8
+	url = https://github.com/fluoroom/dv8.git
