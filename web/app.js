@@ -33,6 +33,7 @@
     monitor: null,
     down: null,
     pcm8: [],
+    ambe: null,
     ambeFrames: [],
     ambeIndex: 0,
     ambeSource: 'silence',
@@ -285,6 +286,81 @@ registerProcessor('dv8-player', PlayerProcessor);
     if (current && devices.some(d => d.deviceId === current)) sel.value = current;
   }
 
+  // ---------------------------------------------------------------- AMBE
+  // xombe (MIT) provides AMBE+2 (DMR/YSF) and AMBE 2400 (D-STAR) encode and
+  // decode. AMBE+2 is patented by DVSI; xombe is reverse-engineered and not
+  // DVSI-licensed, so this is an explicit user risk decision.
+  const AMBE_DMR = 0;
+  const AMBE_DSTAR = 1;
+  const ambeCodecFor = (mode) => (mode === 'dstar' ? AMBE_DSTAR : AMBE_DMR);
+
+  class AmbeCodec {
+    constructor(bytes) {
+      const module = new WebAssembly.Module(bytes);
+      this.e = new WebAssembly.Instance(module, {}).exports;
+      const mem = this.e.memory;
+      this.pcmIn = new Int16Array(mem.buffer, this.e.js_pcm_in(), 160);
+      this.pcmOut = new Int16Array(mem.buffer, this.e.js_pcm_out(), 160);
+      this.frameIn = new Uint8Array(mem.buffer, this.e.js_frame_in(), 9);
+      this.frameOut = new Uint8Array(mem.buffer, this.e.js_frame_out(), 9);
+      this.encCodec = -1;
+      this.decCodec = -1;
+    }
+    ensureEnc(codec) {
+      if (this.encCodec !== codec) {
+        if (!this.e.js_enc_init(codec)) throw new Error('xombe encoder init failed');
+        this.encCodec = codec;
+      }
+    }
+    ensureDec(codec) {
+      if (this.decCodec !== codec) {
+        if (!this.e.js_dec_init(codec)) throw new Error('xombe decoder init failed');
+        this.decCodec = codec;
+      }
+    }
+    delay(codec) {
+      this.ensureEnc(codec);
+      return this.e.js_enc_delay();
+    }
+    encode(pcm160, codec) {
+      this.ensureEnc(codec);
+      this.pcmIn.set(pcm160);
+      this.e.js_enc_frame();
+      return this.frameOut.slice();
+    }
+    flush(codec) {
+      this.ensureEnc(codec);
+      this.e.js_enc_flush();
+      return this.frameOut.slice();
+    }
+    decode(frame9, codec) {
+      this.ensureDec(codec);
+      this.frameIn.set(frame9);
+      if (this.e.js_dec_frame() !== 1) return null;
+      return this.pcmOut.slice();
+    }
+  }
+
+  function rmsOf(pcm) {
+    let s = 0;
+    for (let i = 0; i < pcm.length; i++) s += pcm[i] * pcm[i];
+    return Math.sqrt(s / Math.max(1, pcm.length));
+  }
+
+  function updateAmbeUi() {
+    const live = !!state.ambe;
+    const opt = $('#ambe-source option[value="live"]');
+    if (opt) opt.disabled = !live;
+    if (!live && state.ambeSource === 'live') state.ambeSource = 'silence';
+    $('#ambe-source').value = state.ambeSource;
+    const el = $('#ambe-state');
+    if (!el) return;
+    if (!live) el.textContent = 'AMBE codec not loaded; silence/import only.';
+    else if (state.ambeSource === 'live') el.textContent = 'Live microphone -> xombe AMBE encoder.';
+    else if (state.ambeSource === 'import') el.textContent = state.ambeFrames.length ? ('Loaded ' + state.ambeFrames.length + ' frames.') : 'No frames loaded yet.';
+    else el.textContent = 'Using canonical silence frames.';
+  }
+
   // 48 kHz -> 8 kHz streaming decimator with a windowed-sinc low-pass.
   class Downsampler {
     constructor() {
@@ -325,7 +401,7 @@ registerProcessor('dv8-player', PlayerProcessor);
   }
 
   function onCapture(samples) {
-    if (!state.txActive || state.mode !== 'm17') return;
+    if (!state.txActive) return;
     let rms = 0;
     for (let i = 0; i < samples.length; i++) rms += samples[i] * samples[i];
     rms = Math.sqrt(rms / Math.max(1, samples.length));
@@ -341,10 +417,13 @@ registerProcessor('dv8-player', PlayerProcessor);
       }
       state.pcm8.splice(0, 160);
       try {
-        const bits = state.codec.encode(frame);
-        state.engine.push_codec2(bits);
+        if (state.mode === 'm17') {
+          state.engine.push_codec2(state.codec.encode(frame));
+        } else if (state.ambe && state.ambeSource === 'live') {
+          state.engine.push_ambe(state.ambe.encode(frame, ambeCodecFor(state.mode)));
+        }
       } catch (e) {
-        log('codec2 encode: ' + e.message, 'bad');
+        log('voice encode: ' + e.message, 'bad');
       }
     }
     if (state.pcm8.length > 1600) state.pcm8.splice(0, state.pcm8.length - 1600);
@@ -442,8 +521,18 @@ registerProcessor('dv8-player', PlayerProcessor);
     log('PTT on (' + state.mode + ')', 'warn');
     await sleep(Math.max(0, state.txDelay));
     state.txActive = true;
+    if (state.mode !== 'm17') {
+      if (state.ambe && state.ambeSource === 'live') {
+        // Prime the queue while the encoder's lookahead fills.
+        const silence = state.mode === 'dstar' ? SILENCE_DSTAR : SILENCE_DMR;
+        for (let i = 0; i < 4; i++) {
+          try { state.engine.push_ambe(Uint8Array.from(silence)); } catch (_) {}
+        }
+      } else {
+        startAmbeFeeder();
+      }
+    }
     startPump();
-    if (state.mode !== 'm17') startAmbeFeeder();
   }
 
   async function pttOff() {
@@ -453,6 +542,13 @@ registerProcessor('dv8-player', PlayerProcessor);
     $('#ptt-btn').classList.remove('on');
     $('#chip-tx').textContent = 'TX tail';
     stopAmbeFeeder();
+    if (state.mode !== 'm17' && state.ambe && state.ambeSource === 'live') {
+      try {
+        const c = ambeCodecFor(state.mode);
+        const delay = state.ambe.delay(c);
+        for (let i = 0; i < delay; i++) state.engine.push_ambe(state.ambe.flush(c));
+      } catch (_) {}
+    }
     try { state.engine.end_over(); } catch (_) {}
     log('PTT off, sending terminator/EOT', 'warn');
     await sleep(Math.max(150, state.txTail));
@@ -554,6 +650,11 @@ registerProcessor('dv8-player', PlayerProcessor);
             queueMonitor(pcm);
           } catch (_) {}
         }
+      } else if (ev.codec === 'ambe72' && state.ambe && bytes.length === 9) {
+        try {
+          const pcm = state.ambe.decode(Uint8Array.from(bytes), ambeCodecFor(ev.m));
+          if (pcm) queueMonitor(pcm);
+        } catch (_) {}
       }
       state.frames.push(ev.hex);
       if (state.frames.length > 4000) state.frames.shift();
@@ -714,6 +815,7 @@ registerProcessor('dv8-player', PlayerProcessor);
     state.ambeSource = 'import';
     $('#ambe-source').value = 'import';
     state.ambeIndex = 0;
+    updateAmbeUi();
     $('#ambe-state').textContent = 'Loaded ' + frames.length + ' frames from ' + file.name + '.';
     log('loaded ' + frames.length + ' AMBE frames', 'ok');
   }
@@ -723,25 +825,34 @@ registerProcessor('dv8-player', PlayerProcessor);
     const out = [];
     const eng = new state.wasm.Engine();
     const voc = new state.wasm.Codec2Vocoder();
+    const ambe = state.ambe;
     for (const mode of ['m17', 'dmr', 'dstar', 'ysf']) {
+      let phase = 0;
+      let codec = 0;
       try {
         eng.set_mode(mode);
         if (mode === 'm17') eng.configure_m17('N0CALL', '@ALL', 5, 'SELFTEST');
         else if (mode === 'dmr') eng.configure_dmr(1, 1, 0x1234, 0x56, false);
         else if (mode === 'dstar') eng.configure_dstar('N0CALL', 'CQCQCQ', 'DIRECT', 'DIRECT', '');
         else eng.configure_ysf('N0CALL', 'ALL', 3);
+        codec = mode === 'dstar' ? 1 : 0;
+        const tone = () => {
+          const pcm = new Int16Array(160);
+          for (let k = 0; k < 160; k++) {
+            pcm[k] = Math.round(7000 * Math.sin(2 * Math.PI * 500 * (phase++) / 8000));
+          }
+          return pcm;
+        };
         eng.key(true);
         const chunk = new Float32Array(960);
         const events = [];
-        for (let i = 0; i < 60; i++) {
+        for (let i = 0; i < 80; i++) {
           if (mode === 'm17') {
-            const pcm = new Int16Array(160);
-            for (let k = 0; k < 160; k++) pcm[k] = Math.round(Math.sin(2 * Math.PI * 300 * k / 8000) * 7000);
-            eng.push_codec2(voc.encode(pcm));
-          } else if (mode === 'dstar') {
-            eng.push_ambe(Uint8Array.from(SILENCE_DSTAR));
+            eng.push_codec2(voc.encode(tone()));
+          } else if (ambe) {
+            eng.push_ambe(ambe.encode(tone(), codec));
           } else {
-            eng.push_ambe(Uint8Array.from(SILENCE_DMR));
+            eng.push_ambe(Uint8Array.from(mode === 'dstar' ? SILENCE_DSTAR : SILENCE_DMR));
           }
         }
         for (let i = 0; i < 420; i++) {
@@ -765,11 +876,28 @@ registerProcessor('dv8-player', PlayerProcessor);
           for (const e of evs) events.push(e);
         }
         const hdr = events.filter(e => e.t === 'hdr').length;
-        const voice = events.filter(e => e.t === 'voice').length;
-        const ok = hdr > 0 && voice > 0;
-        out.push({ mode, hdr, voice, ok });
+        const voices = events.filter(e => e.t === 'voice');
+        let audioRms = 0;
+        for (const e of voices.slice(0, 30)) {
+          if (mode === 'm17' && e.codec === 'codec2') {
+            const b = hexToBytes(e.hex);
+            for (let off = 0; off + 8 <= b.length; off += 8) {
+              try {
+                const pcm = voc.decode(Uint8Array.from(b.slice(off, off + 8)));
+                audioRms = Math.max(audioRms, rmsOf(pcm));
+              } catch (_) {}
+            }
+          } else if (e.codec === 'ambe72' && ambe) {
+            try {
+              const pcm = ambe.decode(Uint8Array.from(hexToBytes(e.hex)), codec);
+              if (pcm) audioRms = Math.max(audioRms, rmsOf(pcm));
+            } catch (_) {}
+          }
+        }
+        const ok = hdr > 0 && voices.length > 0 && audioRms > 50;
+        out.push({ mode, hdr, voice: voices.length, rms: audioRms, ok });
       } catch (e) {
-        out.push({ mode, hdr: 0, voice: 0, ok: false, error: String(e) });
+        out.push({ mode, hdr: 0, voice: 0, rms: 0, ok: false, error: String(e) });
       }
     }
     try { eng.free(); voc.free(); } catch (_) {}
@@ -777,7 +905,7 @@ registerProcessor('dv8-player', PlayerProcessor);
     if (updateUi) {
       const el = $('#selftest-result');
       el.className = pass ? 'pass' : 'fail';
-      el.textContent = out.map(r => `${r.mode.toUpperCase()}: ${r.ok ? 'PASS' : 'FAIL'} (headers ${r.hdr}, voice ${r.voice}${r.error ? ', ' + r.error : ''})`).join('\n');
+      el.textContent = out.map(r => `${r.mode.toUpperCase()}: ${r.ok ? 'PASS' : 'FAIL'} (headers ${r.hdr}, voice ${r.voice}, audio RMS ${Math.round(r.rms)}${r.error ? ', ' + r.error : ''})`).join('\n');
       document.body.dataset.selftest = pass ? 'pass' : 'fail';
       log('self-test ' + (pass ? 'PASS' : 'FAIL'), pass ? 'ok' : 'bad');
     }
@@ -805,6 +933,15 @@ registerProcessor('dv8-player', PlayerProcessor);
     state.settings.mode = state.mode;
     setMode(state.mode);
     try {
+      if (window.__DV8_AMBE_B64) {
+        try {
+          state.ambe = new AmbeCodec(base64ToBytes(window.__DV8_AMBE_B64));
+          state.ambeSource = 'live';
+          log('xombe AMBE voice codec loaded (MIT; AMBE patents apply)', 'warn');
+        } catch (e) {
+          log('AMBE codec failed: ' + e.message, 'bad');
+        }
+      }
       const b64 = window.__DV8_WASM_B64;
       if (!b64) throw new Error('wasm payload missing (build the page with scripts/build-web.sh)');
       const bytes = base64ToBytes(b64);
@@ -819,6 +956,7 @@ registerProcessor('dv8-player', PlayerProcessor);
       document.body.dataset.engine = 'ready';
       log('dv8 engine ' + state.engine.version() + ' loaded', 'ok');
       setMode(state.mode);
+      updateAmbeUi();
       state.pollTimer = setInterval(poll, 40);
       if (new URLSearchParams(location.search).get('selftest') === '1') {
         const r = await runSelftest(true);
@@ -911,9 +1049,7 @@ registerProcessor('dv8-player', PlayerProcessor);
     $('#self-test').addEventListener('click', () => runSelftest(true));
     $('#ambe-source').addEventListener('change', (e) => {
       state.ambeSource = e.target.value;
-      $('#ambe-state').textContent = state.ambeSource === 'import'
-        ? (state.ambeFrames.length ? 'Loaded ' + state.ambeFrames.length + ' frames.' : 'No frames loaded yet.')
-        : 'Using canonical silence frames.';
+      updateAmbeUi();
     });
     $('#ambe-file').addEventListener('change', (e) => { if (e.target.files[0]) importAmbe(e.target.files[0]); });
     $('#frames-export').addEventListener('click', () => {

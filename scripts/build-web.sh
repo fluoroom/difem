@@ -43,6 +43,11 @@ if [ -n "$WASM_OPT" ]; then
   "$WASM_OPT" -O3 --strip-debug web/pkg/dv8_bg.wasm -o web/pkg/dv8_bg.wasm
 fi
 
+if [ ! -f web/ambe.wasm ]; then
+  echo "error: web/ambe.wasm is missing. Run scripts/build-ambe.sh (needs Docker + emsdk) or restore the committed file." >&2
+  exit 1
+fi
+
 echo "==> inlining assets"
 python3 scripts/inline_web.py
 

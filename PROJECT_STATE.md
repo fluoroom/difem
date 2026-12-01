@@ -7,16 +7,17 @@ Engine: [`dv8`](dv8) submodule (<https://github.com/fluoroom/dv8>).
 
 difem is a working browser frontend for a real handheld/mobile radio: it keys
 the radio over a serial DTR/RTS line, sends 4FSK/GMSK audio into the radio's
-9600 baud data port, and decodes the discriminator audio coming back. The
-`dist/difem.html` file is a single offline HTML page (~410 KB) with the wasm
-engine and Codec2 inlined.
+9600 baud data port, and decodes the discriminator audio coming back. Voice is
+decoded live for M17 (Codec2) and for DMR, D-STAR and YSF (xombe AMBE). The
+`dist/difem.html` file is a single offline HTML page (~668 KB) with the engine
+wasm, Codec2 and the xombe AMBE wasm inlined.
 
 Evidence at this snapshot:
 
 * **Browser self-test passes all four modes from `file://`** in headless
-  Chrome 156:
-  `M17: PASS (headers 1, voice 211)`, `DMR: PASS (headers 1, voice 417)`,
-  `DSTAR: PASS (headers 1, voice 403)`, `YSF: PASS (headers 1, voice 205)`;
+  Chrome 156, including decoded voice:
+  `M17: PASS (voice 207, audio RMS 3827)`, `DMR: PASS (voice 354, RMS 3885)`,
+  `DSTAR: PASS (voice 403, RMS 5176)`, `YSF: PASS (voice 205, RMS 4769)`;
   `data-selftest="pass"`.
 * **Engine suite:** 118 tests pass in `dv8` (`cargo test --workspace`).
 * **Native round-trip:** `dv8 selftest` passes M17, DMR, D-STAR and YSF.
@@ -36,11 +37,12 @@ Evidence at this snapshot:
 | M17 microphone → Codec2 3200 → TX | working in loopback and self-test |
 | M17 RX → Codec2 decode → monitor | working in loopback; speaker path untested without hardware |
 | DMR TX: repeated Voice LC header, voice bursts, terminator | working (self-test and Rust tests) |
-| DMR RX: header/terminator, 72-bit AMBE frames, hex log/export | working |
+| DMR RX: header/terminator, 72-bit AMBE frames, decoded to the speaker | working |
 | D-STAR TX: preamble, header, voice frames, EOT | working |
-| D-STAR RX: header, 72-bit frames, EOT | working |
+| D-STAR RX: header, 72-bit frames, decoded to the speaker, EOT | working |
 | YSF/C4FM TX: 200 ms preamble, header, FICH, CSD callsigns, V/D Mode 1 voice, terminator | working |
-| YSF/C4FM RX: sync, FICH, CSD, voice frames, terminator | working |
+| YSF/C4FM RX: sync, FICH, CSD, voice frames, decoded to the speaker, terminator | working |
+| AMBE codec: live microphone encode + received voice decode via xombe (DMR/YSF AMBE+2, D-STAR AMBE 2400) | working |
 | Imported 72-bit AMBE frames (binary or hex) | working |
 | 1 kHz line-up tone | working |
 | Local settings persistence | working |
@@ -82,7 +84,8 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
 | Engine unit/integration tests | Linux, Rust 1.97, no hardware | 118 pass |
 | `dv8 selftest` (native) | Linux | all four modes pass |
 | Offline HTML load + wasm init | Chrome 156 headless, `file://` | pass |
-| Browser engine self-test (4 modes) | Chrome 156 headless, `file://` | pass |
+| Browser engine self-test (4 modes, audio RMS) | Chrome 156 headless, `file://` | pass |
+| AMBE round-trip (xombe wasm, DMR/YSF + D-STAR) | Node + Chrome, no hardware | pass |
 | Visual layout | Chrome 156 headless screenshot, 1500×1100 | reviewed |
 | Real sound card / radio | — | **pending (needs bench)** |
 | Real USB-serial PTT | — | **pending (needs adapter)** |
@@ -90,9 +93,10 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
 
 ## 5. Known limitations
 
-1. **No AMBE voice.** DMR/D-STAR/YSF transmit valid framing and silence or
-   imported frames; live voice is not synthesised. This is a patent/licensing boundary,
-   not a bug. M17 live voice works.
+1. **AMBE is patent-encumbered.** The engine remains codec-agnostic; this
+   frontend bundles xombe (MIT, reverse-engineered, not DVSI-licensed) for live
+   DMR/D-STAR/YSF voice. That is a deliberate patent-risk decision, documented
+   in `web/ambe.NOTICE`. The CLI sends silence/imported frames only.
 2. **DMR is not a full Tier II subscriber yet.** No CACH, no embedded LC, no
    A–F superframe; the TX sends the voice sync every burst and repeats the Voice
    LC header twice for acquisition. A commercial radio may still unmute with the
@@ -132,9 +136,9 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
    low-deviation operation, V/D Mode 2 and voice-FR/data-FR.
 6. **UI polish**: waterfall/constellation, per-mode presets, saved device
    presets, better mobile layout, keyboard shortcut help.
-7. **AMBE options**: keep the core clean; add an optional frontend plugin for a
-   DVSI dongle over Web Serial or an explicitly licensed encoder, with a clear
-   UI warning.
+7. **AMBE options**: xombe covers live voice in the page; a DVSI dongle or a
+   licensed encoder can replace it behind the same frontend boundary. A native
+   CLI codec path is not implemented.
 8. **CI**: headless Chrome self-test in CI, wasm size budget, clippy/fmt.
 
 ## 7. Repository state
@@ -148,7 +152,11 @@ difem/
   web/app.js                UI, audio, PTT, selftest
   web/style.css
   web/pkg/                  generated (gitignored)
+  web/ambe.wasm             xombe AMBE codec (committed)
+  web/ambe.LICENSE/NOTICE   xombe MIT + patent notice
   scripts/build-web.sh
+  scripts/build-ambe.sh     reproducible xombe wasm build (Docker)
+  scripts/ambe_shim.c       C ABI for the AMBE wasm
   scripts/inline_web.py
   dv8/                      engine submodule (own README/PROJECT_STATE)
 ```
@@ -160,7 +168,10 @@ repository is a frontend and a build.
 ## 8. Legal
 
 * difem: MIT OR Apache-2.0.
-* The page bundles Codec2 (LGPL-2.1) for M17 voice.
-* No AMBE encoder/decoder is included; AMBE+2 is patented by DVSI.
+* The page bundles Codec2 (LGPL-2.1) for M17 voice and xombe (MIT) for DMR,
+  D-STAR and YSF voice.
+* AMBE/AMBE+2 are patented by DVSI. xombe is reverse-engineered and not
+  DVSI-licensed; bundling it is a patent-risk decision. See `web/ambe.LICENSE`,
+  `web/ambe.NOTICE` and `THIRD_PARTY.md`.
 * Operating a transmitter requires an appropriate licence and mode
   authorisation; the software cannot grant that.

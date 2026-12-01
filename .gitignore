@@ -1,6 +1,7 @@
 # development artifacts (extracted specs, reference clones, tool binaries)
 /refs/
 /tools/
+/build/
 /.cargo/
 /node_modules/
 

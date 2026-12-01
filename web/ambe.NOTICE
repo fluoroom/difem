@@ -1,0 +1,7 @@
+web/ambe.wasm contains xombe (https://github.com/x0rro/xombe), MIT licensed.
+
+xombe is an independent, reverse-engineered implementation of AMBE and AMBE+2.
+AMBE and AMBE+2 are patented by Digital Voice Systems, Inc. (DVSI); xombe is not
+licensed by DVSI. Encoding or decoding AMBE with this software may infringe
+patents in your jurisdiction. The difem project ships it as an optional codec at
+the user's risk, with no DVSI licence and no warranty.

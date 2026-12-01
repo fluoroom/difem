@@ -25,8 +25,8 @@ serial DTR/RTS ─────────────────────�
    ./scripts/build-web.sh
    ```
 
-   This produces a single self-contained file: **`dist/difem.html`** (~400 KB,
-   wasm inlined as base64, no network access at runtime).
+   This produces a single self-contained file: **`dist/difem.html`** (~668 KB,
+   engine and AMBE wasm inlined as base64, no network access at runtime).
 
 2. **Open it** in Chrome or Edge:
 
@@ -107,27 +107,32 @@ after every transmission.
 | Mode | Voice TX | Voice RX | Framing / metadata |
 |---|---|---|---|
 | **M17** | live microphone via Codec2 3200 | decoded to the speaker | LSF, callsigns, text META, stream, EOT |
-| **DMR** | silence or imported 72-bit AMBE frames | frames exported as hex, no decoder | colour code, slot, TG/ID, Voice LC header, terminator |
-| **D-STAR** | silence or imported 72-bit AMBE frames | frames exported as hex, no decoder | callsigns, repeater fields, header, slow data, EOT |
-| **YSF / C4FM** | silence or imported 72-bit AMBE frames | frames exported as hex, no decoder | callsigns, DG-ID, FICH, CSD, V/D Mode 1 voice |
+| **DMR** | live microphone via xombe AMBE+2, silence or imported frames | decoded to the speaker via xombe | colour code, slot, TG/ID, Voice LC header, terminator |
+| **D-STAR** | live microphone via xombe AMBE 2400, silence or imported frames | decoded to the speaker via xombe | callsigns, repeater fields, header, slow data, EOT |
+| **YSF / C4FM** | live microphone via xombe AMBE+2, silence or imported frames | decoded to the speaker via xombe | callsigns, DG-ID, FICH, CSD, V/D Mode 1 voice |
 
-**AMBE+2 is patented and not included.** This is the honest boundary of a
-software-only project: you can key a radio, send a valid header/IDs/callsigns,
-keep a receiver unmuted with the canonical silence frames, and replay captured
-or licensed 72-bit frames — but you cannot synthesise new AMBE voice without a
-licensed encoder or a hardware vocoder. M17 is the open-voice path and works out
-of the box.
+**AMBE voice is provided by xombe.** DMR, D-STAR and YSF are now real voice
+modes: the page encodes the microphone to AMBE and decodes received AMBE frames
+to the speaker using [`xombe`](https://github.com/x0rro/xombe) (MIT), compiled
+to `web/ambe.wasm`. You can also send the canonical silence frames or import
+9-byte (72-bit) frames (binary `.air`/`.dstar` records or 18-hex-digit lines).
 
-For DMR/D-STAR/YSF import, use 9-byte (72-bit) frames: binary `.air`/`.dstar`
-records or 18-hex-digit lines. The AMBE 8-byte `.amb`/`.dmb` format stores the
-49-bit parameters and needs FEC to become a 72-bit codeword; that conversion is
-not implemented.
+**Patent warning.** AMBE and AMBE+2 are patented by DVSI. xombe is an
+independent reverse-engineered implementation, not licensed by DVSI. Bundling it
+is a deliberate, documented patent-risk decision; use it only if that is
+acceptable to you. M17/Codec2 is the fully open path. The engine itself remains
+codec-agnostic; the AMBE codec lives in this frontend.
+
+Import expects 9-byte (72-bit) codewords. The 8-byte `.amb`/`.dmb` format stores
+the 49-bit parameters and would need an FEC conversion to become a 72-bit
+codeword; that path is not implemented because the live encoder covers the same
+use case.
 
 ## Offline use
 
-`dist/difem.html` is fully self-contained: the wasm is base64-inlined, the
-audio worklet is loaded from a `data:` URL, CSS and JS are inline, and there are
-no module imports or network requests. Copy it to a USB stick and open it on a
+`dist/difem.html` is fully self-contained: the engine wasm, the xombe AMBE
+wasm, the audio worklet (from a `data:` URL), CSS and JS are all inline, and
+there are no module imports or network requests. Copy it to a USB stick and open it on a
 machine with Chrome/Edge and a sound card.
 
 Platform constraints (measured on Chrome 156):
@@ -145,21 +150,26 @@ Platform constraints (measured on Chrome 156):
 ```
 web/                  page sources (index.html, app.js, style.css)
 web/pkg/              generated wasm-bindgen output (gitignored)
+web/ambe.wasm         xombe AMBE codec (committed, MIT + patent notice)
 scripts/build-web.sh  build + inline
+scripts/build-ambe.sh rebuild web/ambe.wasm (Docker + emsdk)
+scripts/ambe_shim.c   C ABI for the AMBE wasm
 scripts/inline_web.py single-file assembler
 dist/difem.html       committed offline build
 dv8/                  engine submodule (see dv8/README.md)
+THIRD_PARTY.md        licenses and the AMBE patent notice
 ```
 
-The page only speaks to `dv8-wasm`:
+The page speaks to `dv8-wasm`:
 
 * `process_rx(Float32Array)` — 48 kHz discriminator audio;
 * `pull_tx(Float32Array)` — 48 kHz modulator audio;
 * `key`, `push_codec2`, `push_ambe`, `end_over`;
 * `poll()` / `status()` — JSON events and meters.
 
-Audio capture and playback use two `AudioWorklet`s (capture → main thread → wasm;
-wasm → main thread → player). PTT is Web Serial `setSignals({requestToSend})` or
+and to `ambe.wasm` (xombe) for 8 kHz PCM ⇄ 9-byte AMBE frames. Audio capture
+and playback use two `AudioWorklet`s (capture → main thread → wasm; wasm → main
+thread → player). PTT is Web Serial `setSignals({requestToSend})` or
 `{dataTerminalReady}`. The page's key-up delay lets the radio settle before the
 preamble, and the TX tail flushes the terminator/EOT before the PTT line drops.
 
@@ -169,8 +179,11 @@ preamble, and the TX tail flushes the terminator/EOT before the PTT line drops.
 # engine tests and native round-trip
 cd dv8 && cargo test --workspace && cargo run -p dv8-cli -- selftest
 
-# page build
+# page build (web/ambe.wasm is committed; this only rebuilds the Rust side)
 ./scripts/build-web.sh
+
+# optional: rebuild the AMBE codec from pinned xombe (Docker + emsdk)
+./scripts/build-ambe.sh
 
 # headless browser self-test (no audio hardware needed)
 google-chrome-stable --headless=new --no-sandbox \
@@ -188,9 +201,11 @@ time.
 * difem and dv8: MIT OR Apache-2.0.
 * Codec2: LGPL-2.1; the pure-Rust Codec2 crate is compiled into the wasm/CLI
   frontends.
-* AMBE+2 is patented by DVSI; no encoder or decoder is shipped. Transmitting on
-  amateur or licensed bands requires the appropriate licence and mode
-  authorisation. You are responsible for the RF you emit.
+* xombe: MIT, compiled into `web/ambe.wasm`. AMBE/AMBE+2 are patented by DVSI;
+  xombe is not DVSI-licensed, so this is a patent-risk decision, not a legal
+  grant. See `web/ambe.LICENSE`, `web/ambe.NOTICE` and `THIRD_PARTY.md`.
+* Transmitting on amateur or licensed bands requires the appropriate licence and
+  mode authorisation. You are responsible for the RF you emit.
 
 ## Troubleshooting
 
@@ -200,7 +215,7 @@ time.
 | Wasm does not load | Open `dist/difem.html`, not the source `web/index.html`; check the browser console |
 | Web Serial missing | Use Chrome/Edge desktop, not Firefox/Safari; localhost if `file://` misbehaves |
 | Radio keys but no decode | TX level, DATA SPEED=9600, squelch open, flat (9600) pin not the 1200 pin |
-| Decodes but audio is silent | DMR/D-STAR have no AMBE decoder; M17 needs a Codec2-sized 8 kHz mic path |
+| Decodes but audio is silent | Check the AMBE source in the Voice panel (Live/Silence/Import) and that the page reports the xombe codec loaded; M17 needs a Codec2-sized 8 kHz mic path |
 | Inverted/no sync | Try the other polarity; the engine normally resolves it, but a very low level can prevent it |
 | PTT never releases | The page forces both lines low on open and after every over; unplug the adapter if a driver latches |
 
