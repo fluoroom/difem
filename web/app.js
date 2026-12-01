@@ -39,10 +39,10 @@
     txTail: 400,
     gain: 0.5,
     micGain: 1,
-    audio: null,
+    radioAudio: null,
+    micAudio: null,
     ctx: null,
     monCtx: null,
-    capture: null,
     player: null,
     monitor: null,
     down: null,
@@ -60,6 +60,9 @@
     logLines: [],
     lastSyncLog: 0,
     lastRxError: 0,
+    radioBlocks: 0,
+    micBlocks: 0,
+    micFrames: 0,
     voiceCount: 0,
     monPending: [],
     monLast: 0,
@@ -69,9 +72,10 @@
 
   const DEFAULTS = {
     mode: 'm17',
-    input: '',
-    output: '',
-    monitor: '',
+    radioInput: '',
+    radioOutput: '',
+    micInput: '',
+    monitorOutput: '',
     pttLine: 'rts',
     txDelay: 250,
     txTail: 400,
@@ -104,7 +108,7 @@
   function loadSettings() {
     try {
       const raw = localStorage.getItem('difem.settings.v1');
-      state.settings = mergeSettings(raw ? JSON.parse(raw) : null);
+      state.settings = mergeSettings(migrateSettings(raw ? JSON.parse(raw) : null));
     } catch (_) {
       state.settings = structuredCloneSafe(DEFAULTS);
     }
@@ -115,6 +119,19 @@
     state.txTail = s.txTail ?? 400;
     state.gain = s.gain ?? 0.5;
     state.micGain = s.micGain ?? 1;
+  }
+
+  // v1 stored one input/output pair plus a monitor. The page now has separate
+  // radio and operator-audio paths; migrate the old keys on first load.
+  function migrateSettings(saved) {
+    if (!saved || typeof saved !== 'object') return saved;
+    if (saved.radioInput === undefined && typeof saved.input === 'string') saved.radioInput = saved.input;
+    if (saved.radioOutput === undefined && typeof saved.output === 'string') saved.radioOutput = saved.output;
+    if (saved.monitorOutput === undefined && typeof saved.monitor === 'string') saved.monitorOutput = saved.monitor;
+    delete saved.input;
+    delete saved.output;
+    delete saved.monitor;
+    return saved;
   }
 
   // Deep-merge saved settings over the defaults so a partial/older record
@@ -148,9 +165,10 @@
     s.txTail = state.txTail;
     s.gain = state.gain;
     s.micGain = state.micGain;
-    s.input = $('#input-device').value || s.input;
-    s.output = $('#output-device').value || s.output;
-    s.monitor = $('#monitor-device').value || s.monitor;
+    s.radioInput = $('#radio-input').value || s.radioInput;
+    s.radioOutput = $('#radio-output').value || s.radioOutput;
+    s.micInput = $('#mic-input').value || s.micInput;
+    s.monitorOutput = $('#monitor-output').value || s.monitorOutput;
     try { localStorage.setItem('difem.settings.v1', JSON.stringify(s)); } catch (_) {}
   }
 
@@ -222,7 +240,7 @@ registerProcessor('dv8-player', PlayerProcessor);
   }
 
   // ---------------------------------------------------------------- audio
-  async function openMicStream(deviceId) {
+  async function openInputStream(deviceId, settingKey, selectId, what) {
     // Only the device is constrained. Sample rate/channel count are left to
     // the browser so any microphone or line input can be selected; the
     // AudioContext resamples to 48 kHz and the worklet downmixes to mono.
@@ -237,12 +255,38 @@ registerProcessor('dv8-player', PlayerProcessor);
       });
     } catch (e) {
       if (!deviceId) throw e;
-      log('selected input unavailable (' + (e.name || e.message) + '); using default', 'warn');
-      state.settings.input = '';
-      const sel = $('#input-device');
+      log(what + ' unavailable (' + (e.name || e.message) + '); using default', 'warn');
+      state.settings[settingKey] = '';
+      const sel = $(selectId);
       if (sel) sel.value = '';
       saveSettings();
       return await navigator.mediaDevices.getUserMedia({ audio: base });
+    }
+  }
+
+  function makeCapture(ctx, stream, handler) {
+    const src = ctx.createMediaStreamSource(stream);
+    const node = new AudioWorkletNode(ctx, 'dv8-capture', {
+      numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
+    });
+    const silent = ctx.createGain();
+    silent.gain.value = 0;
+    src.connect(node);
+    node.connect(silent);
+    silent.connect(ctx.destination);
+    node.port.onmessage = (e) => handler(e.data);
+    return { stream, src, node, silent };
+  }
+
+  function stopCapture(cap, keepStream) {
+    if (!cap) return;
+    try { cap.src.disconnect(); } catch (_) {}
+    try { cap.node.disconnect(); } catch (_) {}
+    try { cap.silent.disconnect(); } catch (_) {}
+    // A path may share its MediaStream with the other path when both select
+    // the same device and the browser refuses a second stream.
+    if (cap.stream !== keepStream) {
+      for (const t of cap.stream.getTracks()) t.stop();
     }
   }
 
@@ -259,24 +303,39 @@ registerProcessor('dv8-player', PlayerProcessor);
     await ctx.resume();
     await ctx.audioWorklet.addModule(workletUrl());
 
-    const inputId = state.settings.input || $('#input-device').value || '';
-    let stream;
+    const radioId = state.settings.radioInput || $('#radio-input').value || '';
+    const micId = state.settings.micInput || $('#mic-input').value || '';
+
+    let radioStream;
     try {
-      stream = await openMicStream(inputId);
+      radioStream = await openInputStream(radioId, 'radioInput', '#radio-input', 'radio input');
     } catch (e) {
       await ctx.close();
-      throw new Error('microphone/line input: ' + e.message);
+      throw new Error('radio input: ' + e.message);
     }
-    const src = ctx.createMediaStreamSource(stream);
-    const capture = new AudioWorkletNode(ctx, 'dv8-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
-    const silent = ctx.createGain();
-    silent.gain.value = 0;
-    src.connect(capture);
-    capture.connect(silent);
-    silent.connect(ctx.destination);
+
+    let micStream = null;
+    try {
+      micStream = await openInputStream(micId, 'micInput', '#mic-input', 'microphone');
+    } catch (e) {
+      log('microphone unavailable (' + e.message + '); voice TX disabled', 'bad');
+    }
+    // Both paths on the same device (or both on the system default): if the
+    // browser refused a second stream, reuse the first so voice still works.
+    if (!micStream && micId === radioId) {
+      micStream = radioStream;
+      log('microphone shares the radio input device (second stream refused)', 'warn');
+    }
+
+    state.ctx = ctx;
+    state.radioAudio = makeCapture(ctx, radioStream, onRadioCapture);
+    state.micAudio = micStream ? makeCapture(ctx, micStream, onMicCapture) : null;
+    state.down = micStream ? new Downsampler() : null;
+    state.pcm8 = [];
 
     const player = new AudioWorkletNode(ctx, 'dv8-player', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
     player.connect(ctx.destination);
+    state.player = player;
 
     // Decoded RX voice goes to its own AudioContext so the monitor device can
     // be a speaker/headphone while the radio output stays on the modulator.
@@ -294,22 +353,15 @@ registerProcessor('dv8-player', PlayerProcessor);
       monCtx = null;
       state.monitor = null;
     }
-
-    state.ctx = ctx;
     state.monCtx = monCtx;
-    state.audio = { stream, src };
-    state.capture = capture;
-    state.player = player;
-    state.down = new Downsampler();
-    capture.port.onmessage = (e) => onCapture(e.data);
 
-    const outputId = state.settings.output || $('#output-device').value || '';
+    const outputId = state.settings.radioOutput || $('#radio-output').value || '';
     if (outputId && ctx.setSinkId) {
-      try { await ctx.setSinkId(outputId); } catch (e) { log('output selection failed: ' + e.message, 'warn'); }
+      try { await ctx.setSinkId(outputId); } catch (e) { log('radio output selection failed: ' + e.message, 'warn'); }
     }
-    const monitorId = state.settings.monitor || $('#monitor-device').value || '';
+    const monitorId = state.settings.monitorOutput || $('#monitor-output').value || '';
     if (monCtx && monitorId && monCtx.setSinkId) {
-      try { await monCtx.setSinkId(monitorId); } catch (e) { log('monitor selection failed: ' + e.message, 'warn'); }
+      try { await monCtx.setSinkId(monitorId); } catch (e) { log('monitor output selection failed: ' + e.message, 'warn'); }
     }
 
     $('#audio-start').textContent = 'Audio running';
@@ -325,22 +377,28 @@ registerProcessor('dv8-player', PlayerProcessor);
       const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
       return opt && opt.textContent ? opt.textContent : fallback;
     };
-    return 'Audio running at 48 kHz · input: ' + label('#input-device', 'default')
-      + ' · radio out: ' + label('#output-device', 'default')
-      + ' · monitor: ' + (state.monCtx ? label('#monitor-device', 'system default') : 'unavailable');
+    return 'Audio running at 48 kHz · radio in: ' + label('#radio-input', 'default')
+      + ' · radio TX: ' + label('#radio-output', 'default')
+      + ' · mic: ' + (state.micAudio ? label('#mic-input', 'default') : 'unavailable')
+      + ' · monitor: ' + (state.monCtx ? label('#monitor-output', 'default') : 'unavailable');
   }
 
-  async function switchInput(deviceId) {
-    if (!state.ctx || !state.capture) return;
-    const stream = await openMicStream(deviceId);
-    const src = state.ctx.createMediaStreamSource(stream);
-    src.connect(state.capture);
-    if (state.audio) {
-      try { state.audio.src.disconnect(); } catch (_) {}
-      for (const t of state.audio.stream.getTracks()) t.stop();
+  async function switchInput(kind, deviceId) {
+    if (!state.ctx) return;
+    const spec = kind === 'radio'
+      ? { key: 'radioInput', sel: '#radio-input', what: 'radio input', handler: onRadioCapture, stateKey: 'radioAudio' }
+      : { key: 'micInput', sel: '#mic-input', what: 'microphone', handler: onMicCapture, stateKey: 'micAudio' };
+    const stream = await openInputStream(deviceId, spec.key, spec.sel, spec.what);
+    const cap = makeCapture(state.ctx, stream, spec.handler);
+    const old = state[spec.stateKey];
+    const other = state[kind === 'radio' ? 'micAudio' : 'radioAudio'];
+    stopCapture(old, other ? other.stream : null);
+    state[spec.stateKey] = cap;
+    if (kind === 'mic') {
+      state.down = new Downsampler();
+      state.pcm8 = [];
     }
-    state.audio = { stream, src };
-    log('input device changed', 'ok');
+    log(spec.what + ' changed', 'ok');
   }
 
   async function refreshDevices() {
@@ -354,9 +412,10 @@ registerProcessor('dv8-player', PlayerProcessor);
     }
     const inputs = devices.filter(d => d.kind === 'audioinput');
     const outputs = devices.filter(d => d.kind === 'audiooutput');
-    fillSelect($('#input-device'), inputs, state.settings.input, 'Default input');
-    fillSelect($('#output-device'), outputs, state.settings.output, 'Default output');
-    fillSelect($('#monitor-device'), outputs, state.settings.monitor, 'System default output');
+    fillSelect($('#radio-input'), inputs, state.settings.radioInput, 'Default radio input');
+    fillSelect($('#radio-output'), outputs, state.settings.radioOutput, 'Default radio output');
+    fillSelect($('#mic-input'), inputs, state.settings.micInput, 'Default microphone');
+    fillSelect($('#monitor-output'), outputs, state.settings.monitorOutput, 'Default speaker');
     if (state.ctx) $('#audio-state').textContent = audioStatusText();
   }
 
@@ -506,33 +565,35 @@ registerProcessor('dv8-player', PlayerProcessor);
     return taps;
   }
 
-  function onCapture(samples) {
-    if (!samples || samples.length === 0) return;
-
-    // Live RX: every captured block is discriminator audio for the engine.
-    // This used to be missing, so the page started but never decoded anything.
-    // No RX processing while keyed: the radio's data port is not receiving,
-    // and in AUTO a stray detection must not switch the transmitter mid-over.
-    if (state.engine && !state.keyed) {
-      try {
-        state.engine.process_rx(samples);
-      } catch (e) {
-        const now = performance.now();
-        if (now - state.lastRxError > 2000) {
-          state.lastRxError = now;
-          log('RX processing failed: ' + e.message, 'bad');
-        }
+  function onRadioCapture(samples) {
+    if (!samples || samples.length === 0 || !state.engine) return;
+    state.radioBlocks++;
+    // Live RX: this stream is the radio's discriminator audio. No processing
+    // while keyed: the radio's data port is not receiving, and in AUTO a stray
+    // detection must not switch the transmitter mid-over.
+    if (state.keyed) return;
+    try {
+      state.engine.process_rx(samples);
+    } catch (e) {
+      const now = performance.now();
+      if (now - state.lastRxError > 2000) {
+        state.lastRxError = now;
+        log('RX processing failed: ' + e.message, 'bad');
       }
     }
+  }
 
-    if (!state.txActive) return;
-    const vm = state.overMode || (state.auto ? state.txMode : state.mode);
-    if (!vm) return;
+  function onMicCapture(samples) {
+    if (!samples || samples.length === 0) return;
+    state.micBlocks++;
     let rms = 0;
     for (let i = 0; i < samples.length; i++) rms += samples[i] * samples[i];
     rms = Math.sqrt(rms / Math.max(1, samples.length));
     $('#mic-level').style.width = Math.min(100, rms * 400) + '%';
-    if (!state.down) return;
+
+    if (!state.txActive || !state.down) return;
+    const vm = state.overMode || (state.auto ? state.txMode : state.mode);
+    if (!vm) return;
     const ds = state.down.push(samples);
     for (let i = 0; i < ds.length; i++) state.pcm8.push(ds[i]);
     while (state.pcm8.length >= 160) {
@@ -542,6 +603,7 @@ registerProcessor('dv8-player', PlayerProcessor);
         frame[i] = Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
       }
       state.pcm8.splice(0, 160);
+      state.micFrames++;
       try {
         if (vm === 'm17') {
           state.engine.push_codec2(state.codec.encode(frame));
@@ -1356,9 +1418,10 @@ registerProcessor('dv8-player', PlayerProcessor);
   }
 
   function seedDeviceSelects() {
-    fillSelect($('#input-device'), [], '', state.settings.input ? 'Saved input · enable audio' : 'Default input');
-    fillSelect($('#output-device'), [], '', state.settings.output ? 'Saved output · enable audio' : 'Default output');
-    fillSelect($('#monitor-device'), [], '', state.settings.monitor ? 'Saved monitor · enable audio' : 'System default output');
+    fillSelect($('#radio-input'), [], '', state.settings.radioInput ? 'Saved radio input · enable audio' : 'Default radio input');
+    fillSelect($('#radio-output'), [], '', state.settings.radioOutput ? 'Saved radio output · enable audio' : 'Default radio output');
+    fillSelect($('#mic-input'), [], '', state.settings.micInput ? 'Saved microphone · enable audio' : 'Default microphone');
+    fillSelect($('#monitor-output'), [], '', state.settings.monitorOutput ? 'Saved monitor · enable audio' : 'Default speaker');
   }
 
   function bindUi() {
@@ -1370,8 +1433,8 @@ registerProcessor('dv8-player', PlayerProcessor);
     const canRouteOutput = typeof AudioContext !== 'undefined'
       && 'setSinkId' in AudioContext.prototype;
     if (!canRouteOutput) {
-      $('#output-device').disabled = true;
-      $('#monitor-device').disabled = true;
+      $('#radio-output').disabled = true;
+      $('#monitor-output').disabled = true;
       $('#audio-state').textContent = 'This browser cannot select output devices (AudioContext.setSinkId is missing); it will use the system default. Use Chrome or Edge for independent TX and monitor outputs.';
     }
     $('#apply-config').addEventListener('click', () => applyConfig(true));
@@ -1387,20 +1450,32 @@ registerProcessor('dv8-player', PlayerProcessor);
     if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
       navigator.mediaDevices.addEventListener('devicechange', () => { refreshDevices(); });
     }
-    $('#input-device').addEventListener('change', async (e) => {
-      state.settings.input = e.target.value;
+    $('#radio-input').addEventListener('change', async (e) => {
+      state.settings.radioInput = e.target.value;
       saveSettings();
       if (!state.ctx) return;
       try {
-        await switchInput(state.settings.input);
+        await switchInput('radio', state.settings.radioInput);
         $('#audio-state').textContent = audioStatusText();
       } catch (err) {
-        $('#audio-state').textContent = 'Input switch failed: ' + err.message;
-        log('input switch failed: ' + err.message, 'bad');
+        $('#audio-state').textContent = 'Radio input switch failed: ' + err.message;
+        log('radio input switch failed: ' + err.message, 'bad');
       }
     });
-    $('#output-device').addEventListener('change', async (e) => {
-      state.settings.output = e.target.value;
+    $('#mic-input').addEventListener('change', async (e) => {
+      state.settings.micInput = e.target.value;
+      saveSettings();
+      if (!state.ctx) return;
+      try {
+        await switchInput('mic', state.settings.micInput);
+        $('#audio-state').textContent = audioStatusText();
+      } catch (err) {
+        $('#audio-state').textContent = 'Microphone switch failed: ' + err.message;
+        log('microphone switch failed: ' + err.message, 'bad');
+      }
+    });
+    $('#radio-output').addEventListener('change', async (e) => {
+      state.settings.radioOutput = e.target.value;
       saveSettings();
       if (!state.ctx) return;
       if (!state.ctx.setSinkId) {
@@ -1408,13 +1483,13 @@ registerProcessor('dv8-player', PlayerProcessor);
         return;
       }
       try {
-        await state.ctx.setSinkId(state.settings.output);
+        await state.ctx.setSinkId(state.settings.radioOutput);
         $('#audio-state').textContent = audioStatusText();
         log('radio output device changed', 'ok');
-      } catch (err) { log('output switch failed: ' + err.message, 'bad'); }
+      } catch (err) { log('radio output switch failed: ' + err.message, 'bad'); }
     });
-    $('#monitor-device').addEventListener('change', async (e) => {
-      state.settings.monitor = e.target.value;
+    $('#monitor-output').addEventListener('change', async (e) => {
+      state.settings.monitorOutput = e.target.value;
       saveSettings();
       if (!state.monCtx) return;
       if (!state.monCtx.setSinkId) {
@@ -1422,7 +1497,7 @@ registerProcessor('dv8-player', PlayerProcessor);
         return;
       }
       try {
-        await state.monCtx.setSinkId(state.settings.monitor);
+        await state.monCtx.setSinkId(state.settings.monitorOutput);
         $('#audio-state').textContent = audioStatusText();
         log('monitor output device changed', 'ok');
       } catch (err) { log('monitor switch failed: ' + err.message, 'bad'); }

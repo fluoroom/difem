@@ -241,7 +241,7 @@ async function testOfflinePage() {
     check('offline page applies its styles', styles.rules > 40 && styles.radius === '14px',
       `${styles.sheets} sheet(s), ${styles.rules} rules, panel radius ${styles.radius}`);
     const result = await b.waitFor("document.body.dataset.selftest || ''", 180000, 'engine self-test');
-    const seeded = await b.eval(`['input-device', 'output-device', 'monitor-device']
+    const seeded = await b.eval(`['radio-input', 'radio-output', 'mic-input', 'monitor-output']
       .map(id => document.getElementById(id).options.length)`);
     check('device selects are populated before permission', seeded.every(n => n >= 1), `options=${seeded.join(',')}`);
 
@@ -268,26 +268,37 @@ async function testLiveCapture(wav) {
     await b.eval("document.querySelector('#audio-start').click()");
     await b.waitFor("!!(window.difem.state.ctx && window.difem.state.monitor)", 15000, 'audio graph');
     const devices = await b.eval(`(() => ({
-      inputs: document.querySelector('#input-device').options.length,
-      outputs: document.querySelector('#output-device').options.length,
-      monitors: document.querySelector('#monitor-device').options.length,
+      radioInputs: document.querySelector('#radio-input').options.length,
+      radioOutputs: document.querySelector('#radio-output').options.length,
+      micInputs: document.querySelector('#mic-input').options.length,
+      monitors: document.querySelector('#monitor-output').options.length,
       separate: !!(window.difem.state.monCtx && window.difem.state.monCtx !== window.difem.state.ctx),
       monitorNode: !!window.difem.state.monitor,
+      radioStream: !!window.difem.state.radioAudio,
+      micStream: !!window.difem.state.micAudio,
       status: document.querySelector('#audio-state').textContent,
     }))()`);
-    check('device lists populate after Enable audio', devices.inputs > 1 && devices.outputs > 1 && devices.monitors > 1,
-      `inputs=${devices.inputs}, outputs=${devices.outputs}, monitors=${devices.monitors}`);
+    check('device lists populate after Enable audio',
+      devices.radioInputs > 1 && devices.radioOutputs > 1 && devices.micInputs > 1 && devices.monitors > 1,
+      `radioIn=${devices.radioInputs}, radioOut=${devices.radioOutputs}, micIn=${devices.micInputs}, monitors=${devices.monitors}`);
+    check('radio and microphone capture are separate streams', devices.radioStream && devices.micStream,
+      `radio=${devices.radioStream}, mic=${devices.micStream}`);
+    await b.waitFor("window.difem.state.radioBlocks > 0 && window.difem.state.micBlocks > 0",
+      5000, 'radio and microphone capture blocks');
+    const blocks = await b.eval('({ radio: window.difem.state.radioBlocks, mic: window.difem.state.micBlocks })');
+    check('both capture worklets are receiving blocks', blocks.radio > 0 && blocks.mic > 0,
+      `radio=${blocks.radio}, mic=${blocks.mic}`);
     check('monitor has an independent output context', devices.separate && devices.monitorNode,
       `separate=${devices.separate}, node=${devices.monitorNode}`);
     check('audio status names the selected devices', devices.status.includes('monitor:'), devices.status);
 
     const monitorPick = await b.eval(`(async () => {
-      const s = document.querySelector('#monitor-device');
+      const s = document.querySelector('#monitor-output');
       if (s.options.length < 2) return { skipped: true };
       s.value = s.options[1].value;
       s.dispatchEvent(new Event('change', { bubbles: true }));
       await new Promise(r => setTimeout(r, 300));
-      return { value: s.value, setting: window.difem.state.settings.monitor,
+      return { value: s.value, setting: window.difem.state.settings.monitorOutput,
                status: document.querySelector('#audio-state').textContent };
     })()`);
     check('monitor device selection is applied', monitorPick.skipped || monitorPick.setting === monitorPick.value,
@@ -305,6 +316,8 @@ async function testLiveCapture(wav) {
     await delay(800);
     st = await b.status();
     check('AUTO PTT uses detected mode', st.txKeyed && st.overMode === 'dmr', `overMode=${st.overMode}`);
+    const micFrames = await b.eval('window.difem.state.micFrames');
+    check('operator microphone feeds the voice encoder', micFrames > 0, `${micFrames} mic frames`);
     await b.ptt('pointerup');
     await delay(1200);
     st = await b.status();
@@ -379,7 +392,8 @@ async function testLiveCapture(wav) {
 
     const independent = await b.eval(`(async () => {
       const opts = id => document.getElementById(id).options;
-      if (opts('input-device').length < 4 || opts('output-device').length < 4 || opts('monitor-device').length < 3) {
+      if (opts('radio-input').length < 4 || opts('radio-output').length < 4
+          || opts('mic-input').length < 4 || opts('monitor-output').length < 3) {
         return { skipped: true };
       }
       const choose = async (id, idx) => {
@@ -388,33 +402,42 @@ async function testLiveCapture(wav) {
         s.dispatchEvent(new Event('change', { bubbles: true }));
         await new Promise(r => setTimeout(r, 300));
       };
-      await choose('input-device', 2);
-      await choose('output-device', 3);
-      await choose('monitor-device', 1);
+      await choose('radio-input', 2);
+      await choose('radio-output', 3);
+      await choose('mic-input', 3);
+      await choose('monitor-output', 1);
       const st = window.difem.state;
-      const track = st.audio.stream.getAudioTracks()[0].getSettings();
       return {
         values: {
-          input: document.getElementById('input-device').value,
-          output: document.getElementById('output-device').value,
-          monitor: document.getElementById('monitor-device').value,
+          radioIn: document.getElementById('radio-input').value,
+          radioOut: document.getElementById('radio-output').value,
+          micIn: document.getElementById('mic-input').value,
+          monitor: document.getElementById('monitor-output').value,
         },
-        settings: { input: st.settings.input, output: st.settings.output, monitor: st.settings.monitor },
+        settings: {
+          radioIn: st.settings.radioInput, radioOut: st.settings.radioOutput,
+          micIn: st.settings.micInput, monitor: st.settings.monitorOutput,
+        },
+        tracks: {
+          radio: st.radioAudio.stream.getAudioTracks()[0].getSettings().deviceId,
+          mic: st.micAudio.stream.getAudioTracks()[0].getSettings().deviceId,
+        },
         sinks: { radio: st.ctx.sinkId, monitor: st.monCtx.sinkId },
-        trackDevice: track.deviceId,
       };
     })()`);
-    check('input, radio output and monitor select independently',
-      independent.skipped || (independent.values.input === independent.settings.input
-        && independent.values.output === independent.settings.output
+    check('radio input/output and operator mic/speaker select independently',
+      independent.skipped || (independent.values.radioIn === independent.settings.radioIn
+        && independent.values.radioOut === independent.settings.radioOut
+        && independent.values.micIn === independent.settings.micIn
         && independent.values.monitor === independent.settings.monitor
-        && independent.values.input !== independent.values.output
-        && independent.values.output !== independent.values.monitor
-        && independent.trackDevice === independent.values.input
-        && independent.sinks.radio === independent.values.output),
+        && independent.values.radioIn !== independent.values.micIn
+        && independent.values.radioOut !== independent.values.monitor
+        && independent.tracks.radio === independent.values.radioIn
+        && independent.tracks.mic === independent.values.micIn
+        && independent.sinks.radio === independent.values.radioOut),
       JSON.stringify(independent));
 
-    await b.eval(`localStorage.setItem('difem.settings.v1', JSON.stringify({ input: 'no-such-device' }))`);
+    await b.eval(`localStorage.setItem('difem.settings.v1', JSON.stringify({ radioInput: 'no-such-device' }))`);
     await b.eval('location.reload()');
     await b.waitFor("document.body?.dataset.engine === 'ready'", 30000, 'reload');
     await b.eval("document.querySelector('#audio-start').click()");

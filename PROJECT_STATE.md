@@ -35,9 +35,9 @@ Evidence at this snapshot:
 * **Engine suite:** 134 tests pass in `dv8` (`cargo test --workspace`).
 * **Native round-trip:** `dv8 selftest` passes all five modes with audio RMS
   checks; `dv8 mod`/`demod --voice-out` encode and decode voice WAVs.
-* **UI:** dark single-page layout, radio/monitor device selection, serial
-  selection, per-mode config, live meters, event log, frame export, calibration
-  tone, offline build.
+* **UI:** dark single-page layout, four independent radio/operator audio
+  devices, serial selection, per-mode config, live meters, event log, frame
+  export, calibration tone, offline build.
 
 ## 2. What the page does
 
@@ -47,7 +47,7 @@ Evidence at this snapshot:
 | wasm engine load (`--target no-modules`, base64 wasm) | working |
 | Audio capture (Web Audio + AudioWorklet, 48 kHz graph) | working (fake-device tested; real radio pending) |
 | Audio playback (AudioWorklet queue, radio output and monitor output on separate AudioContexts via `setSinkId`) | working (fake-device tested) |
-| Device selection: mic/radio input, radio output (TX), speaker/monitor; three independent devices; labels after permission, hot-plug refresh | working |
+| Device selection: radio input (RX), radio output (TX), microphone, speaker/monitor; four independent devices; labels after permission, hot-plug refresh | working |
 | Web Serial port selection, DTR/RTS PTT, fail-safe line low | working (untested with a physical adapter) |
 | Key-up delay / TX tail control | working |
 | M17 microphone → Codec2 3200 → TX | working in loopback and self-test |
@@ -90,13 +90,14 @@ and `app.js`, and `scripts/serve-web.py` serves the folder with the right wasm
 MIME type and no-cache headers. `scripts/inline_web.py` replaces those three
 tags with the inline assets for `dist/difem.html`.
 
-The page's audio path:
+The page's audio path (four independent devices):
 
 ```
-getUserMedia → MediaStreamSource → capture worklet (10 ms blocks, downmix)
-            → main thread → engine.process_rx → JSON events → UI + Codec2 monitor
+radio input  → getUserMedia → capture worklet → onRadioCapture → engine.process_rx
+microphone   → getUserMedia → capture worklet → onMicCapture → codec → engine TX
 
-engine.pull_tx (20 ms) → player worklet queue → output device
+engine.pull_tx (20 ms) → player worklet → radio output device
+decoded RX  → Codec2/AMBE/IMBE decode → monitor worklet → monitor output device
 ```
 
 TX state machine: PTT line high → 250 ms key-up delay → prefill 100 ms of
@@ -118,7 +119,7 @@ alone leaves the transmitter keyed and breaks later overs.
 | PTT key/unkey, two overs, quick tap, P25 silence | Chrome 156 headless | pass |
 | Source page CSS/JS/wasm over HTTP | Chrome 156 headless + `serve-web.py` | pass |
 | Docker Compose static server (gzip, health, browser load) | Docker 29 / nginx 1.29-alpine | pass |
-| Device lists + independent monitor output | Chrome 156 headless | pass |
+| Device lists + four independent radio/operator devices | Chrome 156 headless | pass |
 | AMBE round-trip (xombe wasm, DMR/YSF + D-STAR) | Node + Chrome, no hardware | pass |
 | P25 IMBE round-trip + golden LDUs | Node/CLI/Chrome, no hardware | pass |
 | Visual layout | Chrome 156 headless screenshot, 1500×1100 | reviewed |

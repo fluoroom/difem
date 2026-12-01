@@ -123,6 +123,15 @@ main {
   color: var(--muted);
   font-weight: 700;
 }
+.device-heading {
+  margin: 12px 0 2px;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--accent-2);
+  font-weight: 700;
+}
+.device-heading:first-of-type { margin-top: 0; }
 .rx { grid-column: 2; grid-row: 1 / span 2; }
 .log-panel { grid-column: 1 / -1; }
 .help { grid-column: 1 / -1; }
