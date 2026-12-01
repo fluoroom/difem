@@ -8,6 +8,8 @@ licenses.
   AMBE/AMBE+2 encoding and decoding for DMR, D-STAR and YSF. AMBE/AMBE+2 are
   patented by DVSI; xombe is an independent reverse-engineered implementation,
   not DVSI-licensed.
+* **blip25-vocoder** — MIT, compiled into dv8 for P25 Phase 1 IMBE; see its
+  `PATENT_NOTICE.md`.
 * **Codec2** — LGPL-2.1/MIT, via the Rust `codec2` crate in `dv8-wasm`/`dv8-cli`.
 * **wasm-bindgen** — MIT OR Apache-2.0.
 * **hound** — Apache-2.0, CLI WAV I/O.

@@ -34,6 +34,8 @@
     down: null,
     pcm8: [],
     ambe: null,
+    p25: null,
+    p25Source: 'silence',
     ambeFrames: [],
     ambeIndex: 0,
     ambeSource: 'silence',
@@ -63,6 +65,7 @@
     dmr: { cc: 1, slot: 1, src: 1234567, dst: 9, private: false },
     dstar: { mycall: 'N0CALL', urcall: 'CQCQCQ', rpt1: 'DIRECT', rpt2: 'DIRECT', suffix: '' },
     ysf: { src: 'N0CALL', dst: 'ALL', dgid: 0 },
+    p25: { nac: 0x293, src: 1, dst: 1, group: true },
   };
 
   // ---------------------------------------------------------------- logging
@@ -361,6 +364,19 @@ registerProcessor('dv8-player', PlayerProcessor);
     else el.textContent = 'Using canonical silence frames.';
   }
 
+  function updateP25Ui() {
+    const live = !!state.p25;
+    const opt = $('#p25-source option[value="live"]');
+    if (opt) opt.disabled = !live;
+    if (!live && state.p25Source === 'live') state.p25Source = 'silence';
+    $('#p25-source').value = state.p25Source;
+    const el = $('#p25-state');
+    if (!el) return;
+    el.textContent = live
+      ? (state.p25Source === 'live' ? 'Live microphone -> IMBE encoder.' : 'Using silence frames.')
+      : 'IMBE codec not loaded; silence only.';
+  }
+
   // 48 kHz -> 8 kHz streaming decimator with a windowed-sinc low-pass.
   class Downsampler {
     constructor() {
@@ -419,6 +435,10 @@ registerProcessor('dv8-player', PlayerProcessor);
       try {
         if (state.mode === 'm17') {
           state.engine.push_codec2(state.codec.encode(frame));
+        } else if (state.mode === 'p25') {
+          if (state.p25 && state.p25Source === 'live') {
+            state.engine.push_imbe(state.p25.encode(frame));
+          }
         } else if (state.ambe && state.ambeSource === 'live') {
           state.engine.push_ambe(state.ambe.encode(frame, ambeCodecFor(state.mode)));
         }
@@ -521,7 +541,15 @@ registerProcessor('dv8-player', PlayerProcessor);
     log('PTT on (' + state.mode + ')', 'warn');
     await sleep(Math.max(0, state.txDelay));
     state.txActive = true;
-    if (state.mode !== 'm17') {
+    if (state.mode === 'p25') {
+      if (state.p25 && state.p25Source === 'live') {
+        for (let i = 0; i < 4; i++) {
+          try { state.engine.push_imbe(Uint8Array.from(SILENCE_IMBE)); } catch (_) {}
+        }
+      } else {
+        startP25Feeder();
+      }
+    } else if (state.mode !== 'm17') {
       if (state.ambe && state.ambeSource === 'live') {
         // Prime the queue while the encoder's lookahead fills.
         const silence = state.mode === 'dstar' ? SILENCE_DSTAR : SILENCE_DMR;
@@ -542,7 +570,12 @@ registerProcessor('dv8-player', PlayerProcessor);
     $('#ptt-btn').classList.remove('on');
     $('#chip-tx').textContent = 'TX tail';
     stopAmbeFeeder();
-    if (state.mode !== 'm17' && state.ambe && state.ambeSource === 'live') {
+    if (state.mode === 'p25' && state.p25 && state.p25Source === 'live') {
+      try {
+        const f = state.p25.flush();
+        if (f.length === 18) state.engine.push_imbe(f);
+      } catch (_) {}
+    } else if (state.mode !== 'm17' && state.ambe && state.ambeSource === 'live') {
       try {
         const c = ambeCodecFor(state.mode);
         const delay = state.ambe.delay(c);
@@ -590,6 +623,13 @@ registerProcessor('dv8-player', PlayerProcessor);
           state.engine.push_ambe(Uint8Array.from(silence));
         }
       } catch (e) { /* queue full or unsupported */ }
+    }, 20);
+  }
+
+  function startP25Feeder() {
+    state.feederTimer = setInterval(() => {
+      if (!state.txActive) return;
+      try { state.engine.push_imbe(Uint8Array.from(SILENCE_IMBE)); } catch (_) {}
     }, 20);
   }
 
@@ -653,6 +693,11 @@ registerProcessor('dv8-player', PlayerProcessor);
       } else if (ev.codec === 'ambe72' && state.ambe && bytes.length === 9) {
         try {
           const pcm = state.ambe.decode(Uint8Array.from(bytes), ambeCodecFor(ev.m));
+          if (pcm) queueMonitor(pcm);
+        } catch (_) {}
+      } else if (ev.codec === 'imbe' && state.p25 && bytes.length === 18) {
+        try {
+          const pcm = state.p25.decode(Uint8Array.from(bytes));
           if (pcm) queueMonitor(pcm);
         } catch (_) {}
       }
@@ -722,6 +767,15 @@ registerProcessor('dv8-player', PlayerProcessor);
         <label class="row">Source callsign <input id="cfg-ysf-src" type="text" maxlength="10" value="${esc(s.ysf.src)}"></label>
         <label class="row">Destination <input id="cfg-ysf-dst" type="text" maxlength="10" value="${esc(s.ysf.dst)}"></label>
         <label class="row">DG-ID <input id="cfg-ysf-dgid" type="number" min="0" max="127" value="${s.ysf.dgid}"></label>`;
+    } else if (state.mode === 'p25') {
+      box.innerHTML = `
+        <label class="row">NAC <input id="cfg-p25-nac" type="number" min="0" max="4095" value="${s.p25.nac}"></label>
+        <label class="row">Source ID <input id="cfg-p25-src" type="number" min="0" max="16777215" value="${s.p25.src}"></label>
+        <label class="row">Destination ID <input id="cfg-p25-dst" type="number" min="0" max="16777215" value="${s.p25.dst}"></label>
+        <label class="row">Call type
+          <select id="cfg-p25-group"><option value="1">Group (talkgroup)</option><option value="0">Unit-to-unit</option></select>
+        </label>`;
+      $('#cfg-p25-group').value = s.p25.group ? '1' : '0';
     } else {
       box.innerHTML = `
         <label class="row">MYCALL <input id="cfg-dstar-my" type="text" maxlength="8" value="${esc(s.dstar.mycall)}"></label>
@@ -758,6 +812,12 @@ registerProcessor('dv8-player', PlayerProcessor);
         s.ysf.dst = $('#cfg-ysf-dst').value.trim().toUpperCase().slice(0, 10) || 'ALL';
         s.ysf.dgid = Math.max(0, Math.min(127, parseInt($('#cfg-ysf-dgid').value, 10) || 0));
         state.engine.configure_ysf(s.ysf.src, s.ysf.dst, s.ysf.dgid);
+      } else if (state.mode === 'p25') {
+        s.p25.nac = Math.max(0, Math.min(4095, parseInt($('#cfg-p25-nac').value, 10) || 0));
+        s.p25.src = Math.max(0, Math.min(0xFFFFFF, parseInt($('#cfg-p25-src').value, 10) || 0));
+        s.p25.dst = Math.max(0, Math.min(0xFFFFFF, parseInt($('#cfg-p25-dst').value, 10) || 0));
+        s.p25.group = $('#cfg-p25-group').value === '1';
+        state.engine.configure_p25(s.p25.nac, s.p25.src, s.p25.dst, s.p25.group);
       } else {
         s.dstar.mycall = $('#cfg-dstar-my').value.trim().toUpperCase();
         s.dstar.urcall = $('#cfg-dstar-ur').value.trim().toUpperCase();
@@ -781,8 +841,10 @@ registerProcessor('dv8-player', PlayerProcessor);
     $('#chip-mode').textContent = mode === 'dstar' ? 'D-STAR' : mode.toUpperCase();
     $('#rx-mode').textContent = mode.toUpperCase();
     $('#voice-m17').hidden = mode !== 'm17';
-    $('#voice-ambe').hidden = mode === 'm17';
+    $('#voice-ambe').hidden = mode === 'm17' || mode === 'p25';
+    $('#voice-p25').hidden = mode !== 'p25';
     if (mode === 'ysf') log('YSF selected: V/D Mode 1 framing, AMBE voice import/silence', 'warn');
+    if (mode === 'p25') log('P25 selected: Phase 1 C4FM, NAC/LDU/IMBE voice', 'warn');
     if (state.engine) state.engine.set_mode(mode === 'dstar' ? 'dstar' : mode);
     renderConfig();
     applyConfig(false);
@@ -826,7 +888,8 @@ registerProcessor('dv8-player', PlayerProcessor);
     const eng = new state.wasm.Engine();
     const voc = new state.wasm.Codec2Vocoder();
     const ambe = state.ambe;
-    for (const mode of ['m17', 'dmr', 'dstar', 'ysf']) {
+    const p25 = state.p25;
+    for (const mode of ['m17', 'dmr', 'dstar', 'ysf', 'p25']) {
       let phase = 0;
       let codec = 0;
       try {
@@ -834,6 +897,7 @@ registerProcessor('dv8-player', PlayerProcessor);
         if (mode === 'm17') eng.configure_m17('N0CALL', '@ALL', 5, 'SELFTEST');
         else if (mode === 'dmr') eng.configure_dmr(1, 1, 0x1234, 0x56, false);
         else if (mode === 'dstar') eng.configure_dstar('N0CALL', 'CQCQCQ', 'DIRECT', 'DIRECT', '');
+        else if (mode === 'p25') eng.configure_p25(0x293, 0x123456, 0x789A, true);
         else eng.configure_ysf('N0CALL', 'ALL', 3);
         codec = mode === 'dstar' ? 1 : 0;
         const tone = () => {
@@ -849,6 +913,8 @@ registerProcessor('dv8-player', PlayerProcessor);
         for (let i = 0; i < 80; i++) {
           if (mode === 'm17') {
             eng.push_codec2(voc.encode(tone()));
+          } else if (mode === 'p25') {
+            if (i < 9) eng.push_imbe(p25 ? p25.encode(tone()) : Uint8Array.from(SILENCE_IMBE));
           } else if (ambe) {
             eng.push_ambe(ambe.encode(tone(), codec));
           } else {
@@ -856,6 +922,9 @@ registerProcessor('dv8-player', PlayerProcessor);
           }
         }
         for (let i = 0; i < 420; i++) {
+          if (mode === 'p25') {
+            eng.push_imbe(p25 ? p25.encode(tone()) : Uint8Array.from(SILENCE_IMBE));
+          }
           eng.pull_tx(chunk);
           eng.process_rx(chunk);
           const raw = eng.poll();
@@ -890,6 +959,11 @@ registerProcessor('dv8-player', PlayerProcessor);
           } else if (e.codec === 'ambe72' && ambe) {
             try {
               const pcm = ambe.decode(Uint8Array.from(hexToBytes(e.hex)), codec);
+              if (pcm) audioRms = Math.max(audioRms, rmsOf(pcm));
+            } catch (_) {}
+          } else if (e.codec === 'imbe' && p25) {
+            try {
+              const pcm = p25.decode(Uint8Array.from(hexToBytes(e.hex)));
               if (pcm) audioRms = Math.max(audioRms, rmsOf(pcm));
             } catch (_) {}
           }
@@ -949,12 +1023,20 @@ registerProcessor('dv8-player', PlayerProcessor);
       } catch (e) {
         log('AMBE codec failed: ' + e.message, 'bad');
       }
+      try {
+        state.p25 = new state.wasm.P25Vocoder();
+        state.p25Source = 'live';
+        log('blip25 IMBE codec loaded from dv8', 'warn');
+      } catch (e) {
+        log('IMBE codec failed: ' + e.message, 'bad');
+      }
       $('#version').textContent = state.engine.version();
       $('#engine-state').textContent = 'engine loaded · ' + (state.wasmBytesKb || '') + 'wasm ready';
       document.body.dataset.engine = 'ready';
       log('dv8 engine ' + state.engine.version() + ' loaded', 'ok');
       setMode(state.mode);
       updateAmbeUi();
+      updateP25Ui();
       state.pollTimer = setInterval(poll, 40);
       if (new URLSearchParams(location.search).get('selftest') === '1') {
         const r = await runSelftest(true);
@@ -1048,6 +1130,10 @@ registerProcessor('dv8-player', PlayerProcessor);
     $('#ambe-source').addEventListener('change', (e) => {
       state.ambeSource = e.target.value;
       updateAmbeUi();
+    });
+    $('#p25-source').addEventListener('change', (e) => {
+      state.p25Source = e.target.value;
+      updateP25Ui();
     });
     $('#ambe-file').addEventListener('change', (e) => { if (e.target.files[0]) importAmbe(e.target.files[0]); });
     $('#frames-export').addEventListener('click', () => {

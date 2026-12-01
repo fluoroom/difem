@@ -8,20 +8,20 @@ Engine: [`dv8`](dv8) submodule (<https://github.com/fluoroom/dv8>).
 difem is a working browser frontend for a real handheld/mobile radio: it keys
 the radio over a serial DTR/RTS line, sends 4FSK/GMSK audio into the radio's
 9600 baud data port, and decodes the discriminator audio coming back. Voice is
-decoded live for M17 (Codec2) and for DMR, D-STAR and YSF (xombe AMBE). The
-`dist/difem.html` file is a single offline HTML page (~668 KB) with the engine
-wasm (AMBE module bytes included) inlined.
+decoded live for M17 (Codec2), DMR/D-STAR/YSF (xombe AMBE) and P25 Phase 1
+(blip25 IMBE). The `dist/difem.html` file is a single offline HTML page
+(~1.06 MB) with the engine wasm (AMBE module and IMBE included) inlined.
 
 Evidence at this snapshot:
 
-* **Browser self-test passes all four modes from `file://`** in headless
+* **Browser self-test passes all five modes from `file://`** in headless
   Chrome 156, including decoded voice:
   `M17: PASS (voice 207, audio RMS 3827)`, `DMR: PASS (voice 417, RMS 4769)`,
-  `DSTAR: PASS (voice 403, RMS 5176)`, `YSF: PASS (voice 205, RMS 4769)`;
-  `data-selftest="pass"`.
-* **Engine suite:** 122 tests pass in `dv8` (`cargo test --workspace`).
-* **Native round-trip:** `dv8 selftest` passes M17, DMR, D-STAR and YSF with
-  audio RMS checks; `dv8 mod`/`demod --voice-out` encode and decode voice WAVs.
+  `DSTAR: PASS (voice 403, RMS 5176)`, `YSF: PASS (voice 205, RMS 4769)`,
+  `P25: PASS (voice 279, RMS 2438)`; `data-selftest="pass"`.
+* **Engine suite:** 133 tests pass in `dv8` (`cargo test --workspace`).
+* **Native round-trip:** `dv8 selftest` passes all five modes with audio RMS
+  checks; `dv8 mod`/`demod --voice-out` encode and decode voice WAVs.
 * **UI:** dark single-page layout, device/serial selection, per-mode config,
   live meters, event log, frame export, calibration tone, offline build.
 
@@ -43,7 +43,10 @@ Evidence at this snapshot:
 | D-STAR RX: header, 72-bit frames, decoded to the speaker, EOT | working |
 | YSF/C4FM TX: 200 ms preamble, header, FICH, CSD callsigns, V/D Mode 1 voice, terminator | working |
 | YSF/C4FM RX: sync, FICH, CSD, voice frames, decoded to the speaker, terminator | working |
+| P25 TX: 200 ms preamble, NAC/NID, LDU1/LDU2, 18-byte IMBE voice, TDU | working |
+| P25 RX: sync/NID, LDU cadence, LC source/dest, IMBE frames decoded to the speaker | working |
 | AMBE codec: live microphone encode + received voice decode via xombe (DMR/YSF AMBE+2, D-STAR AMBE 2400) | working |
+| P25 IMBE codec: live microphone encode + received voice decode via blip25 | working |
 | Imported 72-bit AMBE frames (binary or hex) | working |
 | 1 kHz line-up tone | working |
 | Local settings persistence | working |
@@ -82,11 +85,12 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
 
 | Test | Environment | Result |
 |---|---|---|
-| Engine unit/integration tests | Linux, Rust 1.97, no hardware | 118 pass |
-| `dv8 selftest` (native) | Linux | all four modes pass |
+| Engine unit/integration tests | Linux, Rust 1.97, no hardware | 133 pass |
+| `dv8 selftest` (native) | Linux | all five modes pass |
 | Offline HTML load + wasm init | Chrome 156 headless, `file://` | pass |
-| Browser engine self-test (4 modes, audio RMS) | Chrome 156 headless, `file://` | pass |
+| Browser engine self-test (5 modes, audio RMS) | Chrome 156 headless, `file://` | pass |
 | AMBE round-trip (xombe wasm, DMR/YSF + D-STAR) | Node + Chrome, no hardware | pass |
+| P25 IMBE round-trip + golden LDUs | Node/CLI/Chrome, no hardware | pass |
 | Visual layout | Chrome 156 headless screenshot, 1500×1100 | reviewed |
 | Real sound card / radio | — | **pending (needs bench)** |
 | Real USB-serial PTT | — | **pending (needs adapter)** |
@@ -107,19 +111,22 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
 4. **YSF is V/D Mode 1 only.** The page sends the FICH, a CSD callsign header,
    CSD1 in every communications frame and a terminator; text/GPS, V/D Mode 2,
    voice-FR/data-FR, DG-ID receive filtering and low-deviation mode are pending.
-5. **No audio-hardware validation.** The sandbox used for development has no
+5. **P25 is Phase 1 conventional voice only.** No HDU, TSDU/PDU/CSBK, trunking,
+   encryption, LC Reed-Solomon correction or Phase 2; the exact filter and
+   deviation match still need a hardware check.
+6. **No audio-hardware validation.** The sandbox used for development has no
    `/dev/snd`, no serial adapter and no radio. `getUserMedia` constraints were
    verified with Chrome's fake devices only. Expect to tune levels and, possibly,
    the input device's AGC/echo-cancellation settings on a real machine.
-6. **Web Serial is Chrome/Edge only** and file:// permission persistence is not
+7. **Web Serial is Chrome/Edge only** and file:// permission persistence is not
    guaranteed. A localhost server is recommended for regular use.
-7. **Single sample rate.** The page runs a 48 kHz AudioContext; devices that
+8. **Single sample rate.** The page runs a 48 kHz AudioContext; devices that
    refuse it are resampled by Chrome. M17 mic audio is downsampled to 8 kHz in
    JS with a 63-tap FIR; the RX monitor upsamples linearly (adequate for voice,
    not hi-fi).
-8. **No squelch/level gating.** The receivers process everything; a noisy input
+9. **No squelch/level gating.** The receivers process everything; a noisy input
    can produce false syncs (voice has no CRC in any of these modes).
-9. **The 1 kHz tone is a line-up aid, not a certified deviation measurement.**
+10. **The 1 kHz tone is a line-up aid, not a certified deviation measurement.**
 
 ## 6. Next steps
 
@@ -135,11 +142,16 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
 4. **D-STAR completeness**: slow-data text/GPS/header copy, late entry.
 5. **YSF completeness**: FICH/CSD text and GPS, DG-ID receive filtering,
    low-deviation operation, V/D Mode 2 and voice-FR/data-FR.
-6. **UI polish**: waterfall/constellation, per-mode presets, saved device
+6. **P25 completeness**: HDU, TSDU/PDU/CSBK, LC Reed-Solomon correction,
+   trunking, encryption signalling and Phase 2.
+7. **Auto mode detection**: a lightweight sync scan across the modes on the
+   same discriminator stream, then hand off to the matching receiver. The P25
+   48-bit sync and the M17/DMR/YSF patterns are already isolated.
+8. **UI polish**: waterfall/constellation, per-mode presets, saved device
    presets, better mobile layout, keyboard shortcut help.
-7. **AMBE options**: xombe covers live voice in the page and CLI; a DVSI codec
+9. **AMBE options**: xombe covers live voice in the page and CLI; a DVSI codec
    or dongle can replace it behind the same `dv8-ambe` API.
-8. **CI**: headless Chrome self-test in CI, wasm size budget, clippy/fmt.
+10. **CI**: headless Chrome self-test in CI, wasm size budget, clippy/fmt.
 
 ## 7. Repository state
 
@@ -154,7 +166,7 @@ difem/
   web/pkg/                  generated (gitignored)
   scripts/build-web.sh
   scripts/inline_web.py
-  dv8/                      engine submodule (AMBE codec, own docs)
+  dv8/                      engine submodule (all codecs, own docs)
 ```
 
 `refs/`, `tools/`, `web/pkg/` and `.cargo/` are development artifacts and are
@@ -164,10 +176,11 @@ repository is a frontend and a build.
 ## 8. Legal
 
 * difem: MIT OR Apache-2.0.
-* Codec2 (LGPL-2.1, via `dv8-wasm`) and xombe (MIT, via `dv8-ambe`) provide
-  voice.
+* Codec2 (LGPL-2.1), xombe (MIT) and blip25 (MIT) provide voice through
+  `dv8-wasm`/`dv8-cli`.
 * AMBE/AMBE+2 are patented by DVSI; xombe is an independent reverse-engineered
-  implementation. See `dv8/THIRD_PARTY.md` and
-  `dv8/crates/dv8-ambe/vendor/xombe/LICENSE`.
+  implementation. blip25 carries its own patent notice. See
+  `dv8/THIRD_PARTY.md`, `dv8/crates/dv8-ambe/vendor/xombe/LICENSE` and the
+  blip25 repository.
 * Operating a transmitter requires an appropriate licence and mode
   authorisation; the software cannot grant that.

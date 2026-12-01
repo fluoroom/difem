@@ -25,9 +25,9 @@ serial DTR/RTS ─────────────────────�
    ./scripts/build-web.sh
    ```
 
-   This produces a single self-contained file: **`dist/difem.html`** (~668 KB,
-   engine wasm (AMBE module included) base64-inlined, no network access at
-   runtime).
+   This produces a single self-contained file: **`dist/difem.html`** (~1.06 MB,
+   engine wasm (AMBE module and P25 IMBE included) base64-inlined, no network
+   access at runtime).
 
 2. **Open it** in Chrome or Edge:
 
@@ -111,14 +111,15 @@ after every transmission.
 | **DMR** | live microphone via xombe AMBE+2, silence or imported frames | decoded to the speaker via xombe | colour code, slot, TG/ID, Voice LC header, terminator |
 | **D-STAR** | live microphone via xombe AMBE 2400, silence or imported frames | decoded to the speaker via xombe | callsigns, repeater fields, header, slow data, EOT |
 | **YSF / C4FM** | live microphone via xombe AMBE+2, silence or imported frames | decoded to the speaker via xombe | callsigns, DG-ID, FICH, CSD, V/D Mode 1 voice |
+| **P25** | live microphone via blip25 IMBE, silence | decoded to the speaker via blip25 | Phase 1 C4FM, NAC, LDU1/2, RS/Hamming link control, source/destination IDs, TDU |
 
-**AMBE voice is provided by xombe, inside dv8.** DMR, D-STAR and YSF are real
-voice modes: the page encodes the microphone to AMBE and decodes received AMBE
-frames to the speaker using [`xombe`](https://github.com/x0rro/xombe) (MIT),
-compiled into the dv8 engine (`dv8-ambe`). The page gets the module bytes from
-`engine.ambe_wasm()`; there is no separate codec asset in this repository. You
-can also send the canonical silence frames or import 9-byte (72-bit) frames
-(binary `.air`/`.dstar` records or 18-hex-digit lines).
+**All voice codecs live in dv8.** DMR, D-STAR and YSF use
+[`xombe`](https://github.com/x0rro/xombe) (MIT) in `dv8-ambe`; P25 Phase 1 uses
+[`blip25-vocoder`](https://github.com/openBLIP25/blip25-vocoder) (MIT) for IMBE
+7200. The page gets the AMBE module bytes from `engine.ambe_wasm()` and
+instantiates the exported `P25Vocoder`; there is no codec asset in this
+repository. You can also send canonical silence frames or import 9-byte
+(72-bit) AMBE frames (binary `.air`/`.dstar` records or 18-hex-digit lines).
 
 Import expects 9-byte (72-bit) codewords. The 8-byte `.amb`/`.dmb` format stores
 the 49-bit parameters and would need an FEC conversion to become a 72-bit
@@ -128,8 +129,8 @@ use case.
 ## Offline use
 
 `dist/difem.html` is fully self-contained: the engine wasm (including the AMBE
-module bytes), the audio worklet (from a `data:` URL), CSS and JS are all
-inline, and there are no module imports or network requests. Copy it to a USB stick and open it on a
+module bytes and the blip25 IMBE codec), the audio worklet (from a `data:` URL),
+CSS and JS are all inline, and there are no module imports or network requests. Copy it to a USB stick and open it on a
 machine with Chrome/Edge and a sound card.
 
 Platform constraints (measured on Chrome 156):
@@ -150,7 +151,7 @@ web/pkg/              generated wasm-bindgen output (gitignored)
 scripts/build-web.sh  build + inline
 scripts/inline_web.py single-file assembler
 dist/difem.html       committed offline build
-dv8/                  engine submodule (AMBE codec, see dv8/README.md)
+dv8/                  engine submodule (all codecs, see dv8/README.md)
 THIRD_PARTY.md        license pointers
 ```
 
@@ -158,9 +159,10 @@ The page speaks to `dv8-wasm`:
 
 * `process_rx(Float32Array)` — 48 kHz discriminator audio;
 * `pull_tx(Float32Array)` — 48 kHz modulator audio;
-* `key`, `push_codec2`, `push_ambe`, `end_over`;
+* `key`, `push_codec2`, `push_ambe`, `push_imbe`, `end_over`;
 * `ambe_wasm()` — bytes of the standalone xombe module (8 kHz PCM ⇄ 9-byte
   AMBE frames);
+* `P25Vocoder` — 160 samples ⇄ 18-byte IMBE frames;
 * `poll()` / `status()` — JSON events and meters.
 
 Audio capture and playback use two `AudioWorklet`s (capture → main thread →
@@ -184,7 +186,7 @@ google-chrome-stable --headless=new --no-sandbox \
   "file://$PWD/dist/difem.html?selftest=1" | grep data-selftest
 ```
 
-The selftest runs the wasm engine against itself for all four modes and checks
+The selftest runs the wasm engine against itself for all five modes and checks
 headers, voice frames and decoded audio RMS. A release build is fast enough to run well ahead of real
 time.
 
@@ -196,6 +198,8 @@ time.
 * xombe: MIT, vendored and compiled inside dv8 (`dv8-ambe`). AMBE/AMBE+2 are
   patented by DVSI; xombe is an independent reverse-engineered implementation.
   See `dv8/THIRD_PARTY.md` and `dv8/crates/dv8-ambe/vendor/xombe/LICENSE`.
+* blip25-vocoder: MIT, compiled into dv8 for P25 IMBE; see its patent notice
+  through `dv8/THIRD_PARTY.md`.
 * Transmitting on amateur or licensed bands requires the appropriate licence and
   mode authorisation. You are responsible for the RF you emit.
 
@@ -207,7 +211,7 @@ time.
 | Wasm does not load | Open `dist/difem.html`, not the source `web/index.html`; check the browser console |
 | Web Serial missing | Use Chrome/Edge desktop, not Firefox/Safari; localhost if `file://` misbehaves |
 | Radio keys but no decode | TX level, DATA SPEED=9600, squelch open, flat (9600) pin not the 1200 pin |
-| Decodes but audio is silent | Check the AMBE source in the Voice panel (Live/Silence/Import) and that the page reports the xombe codec loaded; M17 needs a Codec2-sized 8 kHz mic path |
+| Decodes but audio is silent | Check the voice source in the Voice panel and that the page reports xombe/IMBE codecs loaded; M17 needs a Codec2-sized 8 kHz mic path |
 | Inverted/no sync | Try the other polarity; the engine normally resolves it, but a very low level can prevent it |
 | PTT never releases | The page forces both lines low on open and after every over; unplug the adapter if a driver latches |
 
