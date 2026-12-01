@@ -238,6 +238,27 @@ registerProcessor('dv8-player', PlayerProcessor);
     await refreshDevices();
   }
 
+  async function switchInput(deviceId) {
+    if (!state.ctx || !state.capture) return;
+    if (state.audio && state.audio.stream) {
+      for (const t of state.audio.stream.getTracks()) t.stop();
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        deviceId: deviceId ? { exact: deviceId } : undefined,
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        channelCount: 1,
+        sampleRate: SR,
+      },
+    });
+    const src = state.ctx.createMediaStreamSource(stream);
+    src.connect(state.capture);
+    state.audio = { stream, src };
+    log('input device changed', 'ok');
+  }
+
   async function refreshDevices() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
     const devices = await navigator.mediaDevices.enumerateDevices();
@@ -812,6 +833,22 @@ registerProcessor('dv8-player', PlayerProcessor);
       try { await ensureAudio(); } catch (e) { log('audio: ' + e.message, 'bad'); }
     });
     $('#refresh-devices').addEventListener('click', refreshDevices);
+    $('#input-device').addEventListener('change', async (e) => {
+      state.settings.input = e.target.value;
+      saveSettings();
+      if (!state.ctx) return;
+      try { await switchInput(state.settings.input); }
+      catch (err) { log('input switch failed: ' + err.message, 'bad'); }
+    });
+    $('#output-device').addEventListener('change', async (e) => {
+      state.settings.output = e.target.value;
+      saveSettings();
+      if (!state.ctx || !state.ctx.setSinkId) return;
+      try {
+        await state.ctx.setSinkId(state.settings.output);
+        log('output device changed', 'ok');
+      } catch (err) { log('output switch failed: ' + err.message, 'bad'); }
+    });
     $('#serial-connect').addEventListener('click', connectSerial);
     $('#serial-disconnect').addEventListener('click', disconnectSerial);
     $('#serial-disconnect').disabled = true;

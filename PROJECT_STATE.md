@@ -8,7 +8,7 @@ Engine: [`dv8`](dv8) submodule (<https://github.com/fluoroom/dv8>).
 difem is a working browser frontend for a real handheld/mobile radio: it keys
 the radio over a serial DTR/RTS line, sends 4FSK/GMSK audio into the radio's
 9600 baud data port, and decodes the discriminator audio coming back. The
-`dist/difem.html` file is a single offline HTML page (~409 KB) with the wasm
+`dist/difem.html` file is a single offline HTML page (~410 KB) with the wasm
 engine and Codec2 inlined.
 
 Evidence at this snapshot:
