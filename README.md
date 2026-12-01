@@ -52,8 +52,8 @@ serial DTR/RTS ─────────────────────�
    ```
 
 3. **Click Enable audio** and grant microphone permission. Device names appear
-   only after permission. Then choose the radio input, radio output and monitor
-   output (see [Selecting devices](#selecting-devices)).
+   only after permission. Then choose the mic/radio input, radio output (TX) and
+   speaker/monitor (see [Selecting devices](#selecting-devices)).
 
 4. **Connect serial** if you have a DTR/RTS PTT interface, choose the line, and
    use **Test PTT** to verify.
@@ -71,14 +71,23 @@ The page has three independent device roles:
 
 | Control | What to choose |
 |---|---|
-| **Radio input** | The sound-card **input** wired to the radio's 9600 baud discriminator/data output. This is the microphone/line device the engine receives from. |
-| **Radio output** | The sound-card **output** wired to the radio's modulator/data input. This is what the engine transmits into the radio. |
-| **Monitor output** | Speakers or headphones where decoded receive voice is played. It defaults to the system output and is deliberately **separate** from the radio output, so received audio is not fed back into the radio's modulator. |
+| **Mic / radio input** | The sound-card **input** wired to the radio's 9600 baud discriminator/data output. A normal microphone also works for testing. |
+| **Radio output (TX)** | The sound-card **output** wired to the radio's modulator/data input. This is what the engine transmits into, and it is not a listening speaker. |
+| **Speaker / monitor** | Speakers or headphones where decoded receive voice is played. It defaults to the system output and is deliberately **separate** from the radio output, so received audio is not fed back into the radio's modulator. |
+
+The three are independent and may be three different physical devices: for
+example, capture from a USB ADC, transmit into a DAC, and listen on the
+motherboard speakers. Only the selected device IDs are constrained; the browser
+keeps its native sample rate and channel count, and the page resamples the
+graph to 48 kHz and downmixes to mono.
 
 Click **Enable audio** first and accept the browser's microphone prompt: the
 device labels are hidden until permission is granted, and the lists initially
 show only *Default input*/*Default output*. **Refresh** re-enumerates after
 hot-plugging; Chrome also refreshes automatically on `devicechange`.
+
+Independent output routing uses `AudioContext.setSinkId` (Chrome/Edge); browsers
+without it fall back to the system default and the output selects are disabled.
 
 The radio input and output are often two directions of the same USB sound card
 (for example a 9600 baud interface such as the Yaesu CT-164). Keep the monitor
@@ -204,8 +213,8 @@ docker compose down
 
 Use `localhost`, not a LAN IP, for Web Serial and audio devices: browsers only
 treat `localhost` and HTTPS origins as secure contexts. Rebuild the image after `dist/difem.html`
-changes (`docker compose up -d --build`); `docker compose ps` shows the health
-state.
+changes; `docker compose up -d` rebuilds because the service uses
+`pull_policy: build`, and `docker compose ps` shows the health state.
 
 ## Architecture
 
@@ -295,10 +304,10 @@ cannot fetch the wasm — use `serve-web.py` or open the built file.
 | No devices in the lists | Click **Enable audio** and grant microphone permission; labels need permission. On a LAN IP over HTTP, media devices are blocked — use localhost or HTTPS |
 | Page is unstyled / buttons do nothing | You opened the source `web/index.html` from `file://` without a build. Open `dist/difem.html`, or run `./scripts/build-web.sh` once and `python3 scripts/serve-web.py` |
 | Wasm does not load | Open `dist/difem.html`, not the source `web/index.html`; the source page needs HTTP and `web/pkg`. Check the browser console |
-| No RX sync | Enable audio, select the radio input, check the input meter moves; the engine needs the flat 9600 discriminator signal |
+| No RX sync | Enable audio, select the **Mic / radio input**, check the input meter moves; the engine needs the flat 9600 discriminator signal |
 | Web Serial missing | Use Chrome/Edge desktop, not Firefox/Safari; localhost if `file://` misbehaves |
 | Radio keys but no decode | TX level, DATA SPEED=9600, squelch open, flat (9600) pin not the 1200 pin |
-| Decodes but audio is silent | Check the voice source in the Voice panel and that the page reports xombe/IMBE codecs loaded; choose a **Monitor output** speaker (the radio output is not a monitor) |
+| Decodes but audio is silent | Check the voice source in the Voice panel and that the page reports xombe/IMBE codecs loaded; choose a **Speaker / monitor** output (the radio output is not a monitor) |
 | Inverted/no sync | Try the other polarity; the engine normally resolves it, but a very low level can prevent it |
 | PTT never releases | The page forces both lines low on open and after every over; unplug the adapter if a driver latches |
 

@@ -223,12 +223,13 @@ registerProcessor('dv8-player', PlayerProcessor);
 
   // ---------------------------------------------------------------- audio
   async function openMicStream(deviceId) {
+    // Only the device is constrained. Sample rate/channel count are left to
+    // the browser so any microphone or line input can be selected; the
+    // AudioContext resamples to 48 kHz and the worklet downmixes to mono.
     const base = {
       echoCancellation: false,
       noiseSuppression: false,
       autoGainControl: false,
-      channelCount: 1,
-      sampleRate: SR,
     };
     try {
       return await navigator.mediaDevices.getUserMedia({
@@ -236,7 +237,7 @@ registerProcessor('dv8-player', PlayerProcessor);
       });
     } catch (e) {
       if (!deviceId) throw e;
-      log('saved input unavailable (' + (e.name || e.message) + '); using default', 'warn');
+      log('selected input unavailable (' + (e.name || e.message) + '); using default', 'warn');
       state.settings.input = '';
       const sel = $('#input-device');
       if (sel) sel.value = '';
@@ -1365,6 +1366,13 @@ registerProcessor('dv8-player', PlayerProcessor);
     seedDeviceSelects();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       $('#audio-state').textContent = 'Audio devices need a secure context (localhost or HTTPS). Open http://localhost:8080, not a LAN HTTP address.';
+    }
+    const canRouteOutput = typeof AudioContext !== 'undefined'
+      && 'setSinkId' in AudioContext.prototype;
+    if (!canRouteOutput) {
+      $('#output-device').disabled = true;
+      $('#monitor-device').disabled = true;
+      $('#audio-state').textContent = 'This browser cannot select output devices (AudioContext.setSinkId is missing); it will use the system default. Use Chrome or Edge for independent TX and monitor outputs.';
     }
     $('#apply-config').addEventListener('click', () => applyConfig(true));
     $('#audio-start').addEventListener('click', async () => {

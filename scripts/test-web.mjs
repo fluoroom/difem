@@ -377,6 +377,43 @@ async function testLiveCapture(wav) {
     check('P25 silence source keys without errors', p25Keyed && !st.txKeyed && st.txIdle,
       `keyed=${p25Keyed}, after: txKeyed=${st.txKeyed}, txIdle=${st.txIdle}`);
 
+    const independent = await b.eval(`(async () => {
+      const opts = id => document.getElementById(id).options;
+      if (opts('input-device').length < 4 || opts('output-device').length < 4 || opts('monitor-device').length < 3) {
+        return { skipped: true };
+      }
+      const choose = async (id, idx) => {
+        const s = document.getElementById(id);
+        s.value = s.options[idx].value;
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 300));
+      };
+      await choose('input-device', 2);
+      await choose('output-device', 3);
+      await choose('monitor-device', 1);
+      const st = window.difem.state;
+      const track = st.audio.stream.getAudioTracks()[0].getSettings();
+      return {
+        values: {
+          input: document.getElementById('input-device').value,
+          output: document.getElementById('output-device').value,
+          monitor: document.getElementById('monitor-device').value,
+        },
+        settings: { input: st.settings.input, output: st.settings.output, monitor: st.settings.monitor },
+        sinks: { radio: st.ctx.sinkId, monitor: st.monCtx.sinkId },
+        trackDevice: track.deviceId,
+      };
+    })()`);
+    check('input, radio output and monitor select independently',
+      independent.skipped || (independent.values.input === independent.settings.input
+        && independent.values.output === independent.settings.output
+        && independent.values.monitor === independent.settings.monitor
+        && independent.values.input !== independent.values.output
+        && independent.values.output !== independent.values.monitor
+        && independent.trackDevice === independent.values.input
+        && independent.sinks.radio === independent.values.output),
+      JSON.stringify(independent));
+
     await b.eval(`localStorage.setItem('difem.settings.v1', JSON.stringify({ input: 'no-such-device' }))`);
     await b.eval('location.reload()');
     await b.waitFor("document.body?.dataset.engine === 'ready'", 30000, 'reload');

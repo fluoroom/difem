@@ -47,7 +47,7 @@ Evidence at this snapshot:
 | wasm engine load (`--target no-modules`, base64 wasm) | working |
 | Audio capture (Web Audio + AudioWorklet, 48 kHz graph) | working (fake-device tested; real radio pending) |
 | Audio playback (AudioWorklet queue, radio output and monitor output on separate AudioContexts via `setSinkId`) | working (fake-device tested) |
-| Device selection: radio input, radio output, monitor output; labels after permission, hot-plug refresh | working |
+| Device selection: mic/radio input, radio output (TX), speaker/monitor; three independent devices; labels after permission, hot-plug refresh | working |
 | Web Serial port selection, DTR/RTS PTT, fail-safe line low | working (untested with a physical adapter) |
 | Key-up delay / TX tail control | working |
 | M17 microphone → Codec2 3200 → TX | working in loopback and self-test |

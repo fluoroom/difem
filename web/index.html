@@ -33,15 +33,15 @@
 <main>
   <section class="panel devices">
     <h2>Devices &amp; keying</h2>
-    <label class="row" title="Capture device: the radio's 9600 baud discriminator/data output">Radio input <select id="input-device"></select></label>
-    <label class="row" title="Playback device: the radio's 9600 baud modulator/data input">Radio output <select id="output-device"></select></label>
-    <label class="row" title="Speakers or headphones for decoded receive voice">Monitor output <select id="monitor-device"></select></label>
+    <label class="row" title="Capture device: microphone or the radio's 9600 baud discriminator/data output">Mic / radio input <select id="input-device"></select></label>
+    <label class="row" title="Playback device: the radio's 9600 baud modulator/data input (not a listening speaker)">Radio output (TX) <select id="output-device"></select></label>
+    <label class="row" title="Speakers or headphones for decoded receive voice">Speaker / monitor <select id="monitor-device"></select></label>
     <div class="row buttons">
       <button id="audio-start">Enable audio</button>
       <button id="refresh-devices" class="ghost">Refresh</button>
     </div>
     <p class="hint" id="audio-state">Audio is off. Click <b>Enable audio</b>; device names appear after permission.</p>
-    <p class="hint">Radio input is the radio's discriminator audio, radio output feeds its modulator, and monitor output is where decoded receive voice is played.</p>
+    <p class="hint">The three devices are independent: capture from one card, transmit into a second, and listen on a third. Radio output feeds the radio's modulator; the monitor is for decoded receive voice.</p>
 
     <hr>
     <label class="row">Serial port <span id="serial-state" class="mono">not connected</span></label>

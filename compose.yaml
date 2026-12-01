@@ -5,6 +5,8 @@ services:
     build:
       context: .
     image: difem-web:local
+    # Always rebuild: "docker compose up" must not serve a stale dist/difem.html.
+    pull_policy: build
     ports:
       # localhost by default: Web Serial needs a secure context, and there is
       # no reason to expose the page to the LAN. Use DIFEM_BIND=0.0.0.0 to
