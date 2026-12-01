@@ -54,7 +54,8 @@ serial DTR/RTS ─────────────────────�
    hold the **PTT** button or the space bar.
 
 6. Press **Run engine self-test** to verify the wasm build on the spot. The page
-   runs the same loopback for M17, DMR, D-STAR and YSF.
+   runs the same loopback for M17, DMR, D-STAR, YSF and P25, plus AUTO
+   detection.
 
 ## Radio wiring
 
@@ -156,6 +157,8 @@ web/                  page sources (index.html, app.js, style.css)
 web/pkg/              generated wasm-bindgen output (gitignored)
 scripts/build-web.sh  build + inline
 scripts/inline_web.py single-file assembler
+scripts/serve-web.py  source-page dev server (style.css + pkg/dv8.js + wasm)
+scripts/test-web.mjs  browser regression test (selftest + fake-mic live path)
 dist/difem.html       committed offline build
 dv8/                  engine submodule (all codecs, see dv8/README.md)
 THIRD_PARTY.md        license pointers
@@ -186,20 +189,31 @@ cd dv8 && cargo test --workspace && cargo run -p dv8-cli -- selftest
 # scan a captured WAV and decode the detected mode
 cargo run -p dv8-cli -- demod --mode auto --in capture.wav --voice-out voice.wav
 
-# page build
+# page build (single offline file in dist/)
 ./scripts/build-web.sh
 
-# headless browser self-test (no audio hardware needed)
-google-chrome-stable --headless=new --no-sandbox \
-  --user-data-dir=/tmp/difem-chrome --allow-file-access-from-files \
-  --virtual-time-budget=60000 --dump-dom \
-  "file://$PWD/dist/difem.html?selftest=1" | grep data-selftest
+# source page with live edits: style.css, app.js and pkg/dv8.js are loaded
+# directly, so a reload picks up changes. Run one build first to create web/pkg.
+python3 scripts/serve-web.py
+# open http://127.0.0.1:8000/
+
+# full browser test (Node 22+, Chrome/Edge): offline page + engine self-test,
+# fake-microphone live RX/PTT path, and the source page over HTTP
+node scripts/test-web.mjs
 ```
 
-The selftest runs the wasm engine against itself for all five modes, checks
+The self-test runs the wasm engine against itself for all five modes, checks
 headers, voice frames and decoded audio RMS, then feeds a synthesized DMR signal
-to the AUTO scanner and verifies it detects DMR. A release build is fast enough to run well ahead of real
-time.
+to the AUTO scanner and verifies it detects DMR. `scripts/test-web.mjs` goes one
+step further: Chrome's fake microphone plays a synthesized 48 kHz DMR
+discriminator signal through the page's real capture → `process_rx` path, so a
+missing live path cannot pass unnoticed. It also checks two consecutive overs,
+a quick tap, P25 silence, Space on a focused button and the source page assets.
+
+Source-page notes: `web/index.html` links `style.css`, `pkg/dv8.js` and
+`app.js`; `scripts/build-web.sh` inlines those same assets into
+`dist/difem.html`. Opening the source page from `file://` shows the UI but
+cannot fetch the wasm — use `serve-web.py` or open the built file.
 
 ## Legal
 
@@ -219,7 +233,9 @@ time.
 | Symptom | Check |
 |---|---|
 | No devices in the lists | Click **Enable audio** and grant microphone permission; labels need permission |
-| Wasm does not load | Open `dist/difem.html`, not the source `web/index.html`; check the browser console |
+| Page is unstyled / buttons do nothing | You opened the source `web/index.html` from `file://` without a build. Open `dist/difem.html`, or run `./scripts/build-web.sh` once and `python3 scripts/serve-web.py` |
+| Wasm does not load | Open `dist/difem.html`, not the source `web/index.html`; the source page needs HTTP and `web/pkg`. Check the browser console |
+| No RX sync | Enable audio, select the radio input, check the input meter moves; the engine needs the flat 9600 discriminator signal |
 | Web Serial missing | Use Chrome/Edge desktop, not Firefox/Safari; localhost if `file://` misbehaves |
 | Radio keys but no decode | TX level, DATA SPEED=9600, squelch open, flat (9600) pin not the 1200 pin |
 | Decodes but audio is silent | Check the voice source in the Voice panel and that the page reports xombe/IMBE codecs loaded; M17 needs a Codec2-sized 8 kHz mic path |

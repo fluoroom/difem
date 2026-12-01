@@ -1,0 +1,419 @@
+#!/usr/bin/env node
+/**
+ * End-to-end web tests for difem (no audio hardware, no radio).
+ *
+ * Requires Node 22+ (global WebSocket), Chrome/Edge, and a built page:
+ *
+ *     ./scripts/build-web.sh
+ *     node scripts/test-web.mjs
+ *
+ * Three checks run:
+ *   1. dist/difem.html: styles applied, engine self-test 5 modes + AUTO.
+ *   2. Live capture path: Chrome's fake microphone plays a synthetic DMR
+ *      discriminator signal; the page must sync, decode voice and key/release
+ *      cleanly (two overs, quick tap, P25 silence, Space on a focused button).
+ *   3. web/index.html over HTTP: source page loads style.css and pkg/dv8.js.
+ */
+import { spawn } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CHROME = process.env.CHROME || 'google-chrome-stable';
+const DIST = path.join(ROOT, 'dist', 'difem.html');
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'difem-test-'));
+
+let failures = 0;
+function check(name, ok, detail = '') {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`);
+  if (!ok) failures++;
+}
+
+function fileUrl(query) {
+  return 'file://' + DIST + query;
+}
+
+// ---------------------------------------------------------------- signal
+const SILENCE_DMR = [0xB9, 0xE8, 0x81, 0x52, 0x61, 0x73, 0x00, 0x2A, 0x6B];
+
+function writeWav(file, pcm, rate = 48000) {
+  const data = Buffer.alloc(44 + pcm.length * 2);
+  data.write('RIFF', 0);
+  data.writeUInt32LE(36 + pcm.length * 2, 4);
+  data.write('WAVE', 8);
+  data.write('fmt ', 12);
+  data.writeUInt32LE(16, 16);
+  data.writeUInt16LE(1, 20);
+  data.writeUInt16LE(1, 22);
+  data.writeUInt32LE(rate, 24);
+  data.writeUInt32LE(rate * 2, 28);
+  data.writeUInt16LE(2, 32);
+  data.writeUInt16LE(16, 34);
+  data.write('data', 36);
+  data.writeUInt32LE(pcm.length * 2, 40);
+  for (let i = 0; i < pcm.length; i++) {
+    const v = Math.max(-32768, Math.min(32767, Math.round(pcm[i] * 32767)));
+    data.writeInt16LE(v, 44 + i * 2);
+  }
+  fs.writeFileSync(file, data);
+}
+
+async function generateDmrWav(file) {
+  const glue = path.join(ROOT, 'web', 'pkg', 'dv8.js');
+  const wasm = path.join(ROOT, 'web', 'pkg', 'dv8_bg.wasm');
+  if (!fs.existsSync(glue) || !fs.existsSync(wasm)) {
+    throw new Error('web/pkg is missing; run scripts/build-web.sh first');
+  }
+  vm.runInThisContext(fs.readFileSync(glue, 'utf8'), { filename: glue });
+  await wasm_bindgen({ module_or_path: fs.readFileSync(wasm) });
+
+  const eng = new wasm_bindgen.Engine();
+  eng.set_mode('dmr');
+  eng.configure_dmr(1, 1, 0x1234, 0x56, false);
+  eng.key(true);
+  const silence = Uint8Array.from(SILENCE_DMR);
+  const chunk = new Float32Array(960);
+  const pcm = [];
+  for (let i = 0; i < 220; i++) {
+    for (let k = 0; k < 3; k++) eng.push_ambe(silence);
+    eng.pull_tx(chunk);
+    for (const v of chunk) pcm.push(v);
+  }
+  eng.key(false);
+  eng.end_over();
+  for (let i = 0; i < 80; i++) {
+    eng.pull_tx(chunk);
+    for (const v of chunk) pcm.push(v);
+  }
+  eng.free();
+  writeWav(file, pcm);
+}
+
+// ---------------------------------------------------------------- browser
+class Browser {
+  constructor(proc, profile, ws) {
+    this.proc = proc;
+    this.profile = profile;
+    this.ws = ws;
+    this.nextId = 0;
+    this.pending = new Map();
+    this.errors = [];
+    ws.onmessage = (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.id && this.pending.has(m.id)) {
+        const p = this.pending.get(m.id);
+        this.pending.delete(m.id);
+        m.error ? p.reject(new Error(JSON.stringify(m.error))) : p.resolve(m.result);
+      } else if (m.method === 'Runtime.exceptionThrown') {
+        const d = m.params.exceptionDetails;
+        this.errors.push(d.exception?.description || d.text);
+      } else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') {
+        this.errors.push(m.params.entry.text);
+      }
+    };
+  }
+
+  static async launch(url, wav = null) {
+    const profile = fs.mkdtempSync(path.join(TMP, 'profile-'));
+    const args = [
+      '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${profile}`,
+      '--allow-file-access-from-files',
+      '--use-fake-ui-for-media-stream',
+      '--use-fake-device-for-media-stream',
+      '--autoplay-policy=no-user-gesture-required',
+      '--window-size=1500,1100',
+    ];
+    if (wav) args.push(`--use-file-for-fake-audio-capture=${wav}`);
+    args.push(url);
+    const proc = spawn(CHROME, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    proc.stderr.on('data', () => {});
+    const exited = new Promise((resolve) => proc.once('exit', resolve));
+
+    let port = 0;
+    for (let i = 0; i < 200; i++) {
+      if (proc.exitCode !== null) break;
+      try {
+        const lines = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').trim().split('\n');
+        if (lines[0]) { port = Number(lines[0]); break; }
+      } catch (_) {}
+      await delay(50);
+    }
+    if (!port) {
+      proc.kill('SIGKILL');
+      await exited;
+      throw new Error(`Chrome did not start (${CHROME})`);
+    }
+
+    let target = null;
+    for (let i = 0; i < 100; i++) {
+      try {
+        const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+        target = list.find(t => t.type === 'page');
+        if (target) break;
+      } catch (_) {}
+      await delay(50);
+    }
+    if (!target) throw new Error('Chrome exposed no page target');
+
+    const ws = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+    const browser = new Browser(proc, profile, ws);
+    const send = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = ++browser.nextId;
+      browser.pending.set(id, { resolve, reject });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+    browser.send = send;
+    await send('Runtime.enable');
+    await send('Log.enable');
+    await send('Page.enable');
+    return browser;
+  }
+
+  async eval(expression) {
+    const r = await this.send('Runtime.evaluate', {
+      expression, awaitPromise: true, returnByValue: true, userGesture: true,
+    });
+    if (r.exceptionDetails) {
+      throw new Error('page eval failed: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text));
+    }
+    return r.result.value;
+  }
+
+  async waitFor(expression, timeoutMs, label) {
+    const end = Date.now() + timeoutMs;
+    let last = null;
+    while (Date.now() < end) {
+      try {
+        const v = await this.eval(expression);
+        if (v) return v;
+        last = v;
+      } catch (e) { last = e.message; }
+      await delay(100);
+    }
+    throw new Error(`timeout waiting for ${label} (last: ${JSON.stringify(last)})`);
+  }
+
+  async status() {
+    return this.eval(`(() => {
+      const st = JSON.parse(window.difem.state.engine.status());
+      return {
+        synced: st.synced, detected: st.detected, mode: st.mode,
+        framesOk: st.framesOk, txKeyed: st.txKeyed, txIdle: st.txIdle,
+        keyed: window.difem.state.keyed, txActive: window.difem.state.txActive,
+        overMode: window.difem.state.overMode,
+        voice: window.difem.state.voiceCount,
+        chip: document.querySelector('#chip-tx').textContent,
+      };
+    })()`);
+  }
+
+  async ptt(type) {
+    return this.eval(`document.querySelector('#ptt-btn').dispatchEvent(new PointerEvent('${type}', { bubbles: true, cancelable: true })), 'ok'`);
+  }
+
+  async close() {
+    try { this.ws.close(); } catch (_) {}
+    this.proc.kill('SIGTERM');
+    await delay(200);
+    try { this.proc.kill('SIGKILL'); } catch (_) {}
+    fs.rmSync(this.profile, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------- tests
+async function testOfflinePage() {
+  console.log('\n== offline page + engine self-test');
+  const b = await Browser.launch(fileUrl('?selftest=1'));
+  try {
+    await b.waitFor("document.body?.dataset.engine === 'ready'", 30000, 'engine ready');
+    const styles = await b.eval(`(() => ({
+      sheets: document.styleSheets.length,
+      rules: [...document.styleSheets].reduce((n, s) => { try { return n + s.cssRules.length; } catch (_) { return n; } }, 0),
+      radius: getComputedStyle(document.querySelector('.panel')).borderRadius,
+    }))()`);
+    check('offline page applies its styles', styles.rules > 40 && styles.radius === '14px',
+      `${styles.sheets} sheet(s), ${styles.rules} rules, panel radius ${styles.radius}`);
+    const result = await b.waitFor("document.body.dataset.selftest || ''", 180000, 'engine self-test');
+    await b.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    const narrow = await b.eval('({ scrollWidth: document.documentElement.scrollWidth, innerWidth })');
+    await b.send('Emulation.clearDeviceMetricsOverride');
+    check('mobile layout has no horizontal overflow', narrow.scrollWidth <= narrow.innerWidth + 1,
+      `scrollWidth=${narrow.scrollWidth}, viewport=${narrow.innerWidth}`);
+
+    const chip = await b.eval("document.querySelector('#chip-ptt').textContent");
+    check('PTT chip reflects the saved line', chip === 'PTT RTS', chip);
+    check('engine self-test (5 modes + AUTO)', result === 'pass', `data-selftest=${result}`);
+    check('no console errors', b.errors.length === 0, b.errors.slice(0, 3).join(' | '));
+  } finally {
+    await b.close();
+  }
+}
+
+async function testLiveCapture(wav) {
+  console.log('\n== live capture path (fake microphone)');
+  const b = await Browser.launch(fileUrl('?mode=auto'), wav);
+  try {
+    await b.waitFor("document.body?.dataset.engine === 'ready'", 30000, 'engine ready');
+    await b.eval("document.querySelector('#audio-start').click()");
+    await b.waitFor(`(() => {
+      const st = JSON.parse(window.difem.state.engine.status());
+      return st.detected === 'DMR' && st.framesOk > 0 && window.difem.state.voiceCount > 0;
+    })()`, 20000, 'AUTO sync + decoded voice');
+    let st = await b.status();
+    check('live RX sync and decoded DMR voice', st.detected === 'DMR' && st.framesOk > 0 && st.voice > 0,
+      `detected ${st.detected}, ${st.framesOk} frames, ${st.voice} voice`);
+
+    await b.ptt('pointerdown');
+    await delay(800);
+    st = await b.status();
+    check('AUTO PTT uses detected mode', st.txKeyed && st.overMode === 'dmr', `overMode=${st.overMode}`);
+    await b.ptt('pointerup');
+    await delay(1200);
+    st = await b.status();
+    check('AUTO PTT releases the engine', !st.keyed && !st.txKeyed && st.txIdle,
+      `keyed=${st.keyed}, txKeyed=${st.txKeyed}, txIdle=${st.txIdle}`);
+
+    await b.eval("document.querySelector('.mode-tab[data-mode=\"dmr\"]').click()");
+    const overs = [];
+    for (let i = 0; i < 2; i++) {
+      await b.ptt('pointerdown');
+      await delay(800);
+      overs.push(await b.status());
+      await b.ptt('pointerup');
+      await delay(1200);
+      overs.push(await b.status());
+    }
+    check('two consecutive DMR overs key', overs[0].txKeyed && overs[2].txKeyed,
+      `over1=${overs[0].txKeyed}, over2=${overs[2].txKeyed}`);
+    check('every over leaves tx unkeyed and idle',
+      overs.filter((_, i) => i % 2 === 1).every(s => !s.txKeyed && s.txIdle && !s.keyed),
+      overs.filter((_, i) => i % 2 === 1).map(s => `keyed=${s.keyed}/txKeyed=${s.txKeyed}`).join(', '));
+
+    await b.ptt('pointerdown');
+    await delay(500);
+    await b.eval(`(() => {
+      if (document.activeElement) document.activeElement.blur();
+      const opts = { code: 'Space', bubbles: true, cancelable: true };
+      window.dispatchEvent(new KeyboardEvent('keydown', opts));
+      window.dispatchEvent(new KeyboardEvent('keyup', opts));
+    })()`);
+    await delay(300);
+    const mixed = await b.status();
+    await b.ptt('pointerup');
+    await delay(1200);
+    check('Space does not release a mouse-held PTT', mixed.keyed && mixed.txKeyed,
+      `keyed=${mixed.keyed}, txKeyed=${mixed.txKeyed}`);
+
+    await b.ptt('pointerdown');
+    await delay(40);
+    await b.ptt('pointerup');
+    await delay(2000);
+    st = await b.status();
+    check('quick tap ends fully unkeyed', !st.keyed && !st.txKeyed && st.txIdle,
+      `keyed=${st.keyed}, txKeyed=${st.txKeyed}, txIdle=${st.txIdle}`);
+
+    const space = await b.eval(`(async () => {
+      const apply = document.querySelector('#apply-config');
+      apply.focus();
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', bubbles: true, cancelable: true }));
+      await new Promise(r => setTimeout(r, 350));
+      const keyed = window.difem.state.keyed;
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', bubbles: true, cancelable: true }));
+      return { keyed, active: document.activeElement.id };
+    })()`);
+    check('Space on a focused button does not key PTT', space.keyed === false, `focus=${space.active}`);
+
+    await b.eval("document.querySelector('.mode-tab[data-mode=\"p25\"]').click()");
+    await b.eval(`(() => {
+      const s = document.querySelector('#p25-source');
+      s.value = 'silence';
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await b.ptt('pointerdown');
+    await delay(700);
+    st = await b.status();
+    const p25Keyed = st.txKeyed;
+    await b.ptt('pointerup');
+    await delay(1200);
+    st = await b.status();
+    check('P25 silence source keys without errors', p25Keyed && !st.txKeyed && st.txIdle,
+      `keyed=${p25Keyed}, after: txKeyed=${st.txKeyed}, txIdle=${st.txIdle}`);
+
+    await b.eval(`localStorage.setItem('difem.settings.v1', JSON.stringify({ input: 'no-such-device' }))`);
+    await b.eval('location.reload()');
+    await b.waitFor("document.body?.dataset.engine === 'ready'", 30000, 'reload');
+    await b.eval("document.querySelector('#audio-start').click()");
+    await b.waitFor("document.querySelector('#audio-state').textContent.includes('Audio running')", 10000, 'fallback audio');
+    const fallbackLog = await b.eval("[...document.querySelectorAll('#log > div')].map(d => d.textContent).join(String.fromCharCode(10))");
+    check('missing saved input falls back to default', fallbackLog.includes('using default'),
+      fallbackLog.split('\n').filter(l => l.includes('using default')).join(' | '));
+
+    check('no console errors on the live path', b.errors.length === 0, b.errors.slice(0, 3).join(' | '));
+  } finally {
+    await b.close();
+  }
+}
+
+async function testSourcePage() {
+  console.log('\n== source page over HTTP');
+  const server = spawn('python3', [path.join(ROOT, 'scripts', 'serve-web.py'), '--port', '0'],
+    { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  server.stdout.on('data', (d) => { output += d.toString(); });
+  server.stderr.on('data', () => {});
+  try {
+    let url = null;
+    for (let i = 0; i < 100; i++) {
+      const m = output.match(/http:\/\/[^\s]+/);
+      if (m) { url = m[0]; break; }
+      await delay(50);
+    }
+    if (!url) throw new Error('serve-web.py did not start');
+    const b = await Browser.launch(url + '?mode=dmr');
+    try {
+      await b.waitFor("document.body?.dataset.engine === 'ready'", 30000, 'source page engine');
+      const styles = await b.eval(`(() => ({
+        sheets: document.styleSheets.length,
+        rules: [...document.styleSheets].reduce((n, s) => { try { return n + s.cssRules.length; } catch (_) { return n; } }, 0),
+        radius: getComputedStyle(document.querySelector('.panel')).borderRadius,
+      }))()`);
+      check('source page loads style.css', styles.rules > 40 && styles.radius === '14px',
+        `${styles.sheets} sheet(s), ${styles.rules} rules`);
+      check('source page loads pkg/dv8.js + wasm',
+        (await b.eval("document.querySelector('#engine-state').textContent")).includes('engine loaded'));
+      check('source page has no console errors', b.errors.length === 0, b.errors.slice(0, 3).join(' | '));
+    } finally {
+      await b.close();
+    }
+  } finally {
+    server.kill('SIGTERM');
+    await delay(200);
+    server.kill('SIGKILL');
+  }
+}
+
+// ---------------------------------------------------------------- main
+async function main() {
+  if (!fs.existsSync(DIST)) throw new Error('dist/difem.html is missing; run scripts/build-web.sh');
+  const wav = path.join(TMP, 'dmr-48k.wav');
+  await generateDmrWav(wav);
+  await testOfflinePage();
+  await testLiveCapture(wav);
+  await testSourcePage();
+  console.log(`\n${failures === 0 ? 'OK' : 'FAILED'}: ${failures} failure(s)`);
+  process.exitCode = failures === 0 ? 0 : 1;
+}
+
+main().catch((e) => {
+  console.error('test error:', e.message);
+  process.exitCode = 1;
+}).finally(() => {
+  try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (_) {}
+});

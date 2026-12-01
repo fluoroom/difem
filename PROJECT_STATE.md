@@ -20,6 +20,13 @@ Evidence at this snapshot:
   `DSTAR: PASS (voice 403, RMS 5176)`, `YSF: PASS (voice 205, RMS 4769)`,
   `P25: PASS (voice 279, RMS 2438)`, `AUTO: PASS (detected DMR)`;
   `data-selftest="pass"`.
+* **Live capture path verified headless:** Chrome's fake microphone plays a
+  synthesized 48 kHz DMR discriminator WAV through the page's real
+  capture → `process_rx` path. The page syncs DMR and decodes voice, AUTO
+  detects DMR, two consecutive overs key and unkey cleanly, a tap shorter than
+  the key-up delay ends fully unkeyed, P25 silence keys, and the console stays
+  clean (`node scripts/test-web.mjs`). The source page also loads
+  `style.css`/`pkg/dv8.js` over HTTP with the full stylesheet applied.
 * **Engine suite:** 134 tests pass in `dv8` (`cargo test --workspace`).
 * **Native round-trip:** `dv8 selftest` passes all five modes with audio RMS
   checks; `dv8 mod`/`demod --voice-out` encode and decode voice WAVs.
@@ -71,6 +78,11 @@ modules. The audio worklet source is a string passed to
 worklet URLs from `file://`. The wasm classes are attached to the
 `wasm_bindgen` function object in no-modules mode.
 
+`web/index.html` is also directly runnable: it links `style.css`, `pkg/dv8.js`
+and `app.js`, and `scripts/serve-web.py` serves the folder with the right wasm
+MIME type and no-cache headers. `scripts/inline_web.py` replaces those three
+tags with the inline assets for `dist/difem.html`.
+
 The page's audio path:
 
 ```
@@ -81,8 +93,10 @@ engine.pull_tx (20 ms) → player worklet queue → output device
 ```
 
 TX state machine: PTT line high → 250 ms key-up delay → prefill 100 ms of
-engine audio → 20 ms pull interval; on release, `end_over()`, a configurable tail
-(default 400 ms), queue clear, then PTT line low.
+engine audio → 20 ms pull interval; on release, encoder flush, voice-queue
+drain, `end_over()` + `key(false)`, a configurable tail (default 400 ms), queue
+clear, then PTT line low. The engine key is explicitly released; `end_over()`
+alone leaves the transmitter keyed and breaks later overs.
 
 ## 4. Test matrix
 
@@ -93,6 +107,9 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
 | `dv8-scan` synthesized lock test | Linux, all five modes | pass |
 | Offline HTML load + wasm init | Chrome 156 headless, `file://` | pass |
 | Browser engine self-test (5 modes + AUTO, audio RMS) | Chrome 156 headless, `file://` | pass |
+| Live capture → `process_rx` (fake mic DMR, sync + decoded voice + AUTO) | Chrome 156 headless | pass |
+| PTT key/unkey, two overs, quick tap, P25 silence | Chrome 156 headless | pass |
+| Source page CSS/JS/wasm over HTTP | Chrome 156 headless + `serve-web.py` | pass |
 | AMBE round-trip (xombe wasm, DMR/YSF + D-STAR) | Node + Chrome, no hardware | pass |
 | P25 IMBE round-trip + golden LDUs | Node/CLI/Chrome, no hardware | pass |
 | Visual layout | Chrome 156 headless screenshot, 1500×1100 | reviewed |
@@ -119,9 +136,10 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
    encryption, LC Reed-Solomon correction or Phase 2; the exact filter and
    deviation match still need a hardware check.
 6. **No audio-hardware validation.** The sandbox used for development has no
-   `/dev/snd`, no serial adapter and no radio. `getUserMedia` constraints were
-   verified with Chrome's fake devices only. Expect to tune levels and, possibly,
-   the input device's AGC/echo-cancellation settings on a real machine.
+   `/dev/snd`, no serial adapter and no radio. `getUserMedia` constraints and
+   the full capture → `process_rx` path are verified with Chrome's fake devices
+   and a synthesized DMR WAV only. Expect to tune levels and, possibly, the
+   input device's AGC/echo-cancellation settings on a real machine.
 7. **Web Serial is Chrome/Edge only** and file:// permission persistence is not
    guaranteed. A localhost server is recommended for regular use.
 8. **Single sample rate.** The page runs a 48 kHz AudioContext; devices that
@@ -157,7 +175,8 @@ engine audio → 20 ms pull interval; on release, `end_over()`, a configurable t
    presets, better mobile layout, keyboard shortcut help.
 9. **AMBE options**: xombe covers live voice in the page and CLI; a DVSI codec
    or dongle can replace it behind the same `dv8-ambe` API.
-10. **CI**: headless Chrome self-test in CI, wasm size budget, clippy/fmt.
+10. **CI**: run `node scripts/test-web.mjs` (headless Chrome self-test + fake-mic
+    live path) in CI, wasm size budget, clippy/fmt.
 
 ## 7. Repository state
 
@@ -166,12 +185,14 @@ difem/
   README.md
   PROJECT_STATE.md
   dist/difem.html          committed offline build
-  web/index.html            source page + placeholders
+  web/index.html            source page (runnable over HTTP; inlined into dist)
   web/app.js                UI, audio, PTT, selftest
   web/style.css
   web/pkg/                  generated (gitignored)
   scripts/build-web.sh
   scripts/inline_web.py
+  scripts/serve-web.py      source-page dev server
+  scripts/test-web.mjs      browser regression test
   dv8/                      engine submodule (all codecs, own docs)
 ```
 

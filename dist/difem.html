@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>difem — digital voice transceiver</title>
+<link rel="icon" href="data:,">
 <style>
 :root {
   color-scheme: dark;
@@ -141,6 +142,39 @@ main {
   .rx { grid-column: auto; grid-row: auto; }
 }
 
+@media (max-width: 700px) {
+  header.top {
+    grid-template-columns: 1fr auto;
+    gap: 10px 12px;
+    padding: 10px 12px;
+  }
+  .brand { min-width: 0; }
+  .brand h1 { font-size: 20px; }
+  .brand .tag { display: none; }
+  .modes {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    justify-content: flex-start;
+    scrollbar-width: none;
+  }
+  .modes::-webkit-scrollbar { display: none; }
+  .mode-tab { flex: 0 0 auto; padding: 6px 11px; font-size: 12px; }
+  .ptt {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    width: 74px;
+    height: 44px;
+    font-size: 12px;
+  }
+  main { padding: 12px; gap: 12px; }
+  .panel { padding: 14px; }
+  footer { padding: 10px 12px 16px; }
+}
+
 label.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 9px 0; color: var(--muted); font-size: 13px; }
 label.row select, label.row input[type="text"], label.row input[type="number"] {
   background: #0d131b;
@@ -217,7 +251,7 @@ details summary { cursor: pointer; color: var(--accent-2); }
 .legal { border-left: 2px solid #5c4420; padding-left: 10px; }
 
 </style>
-<!-- difem offline build 2026-12-01 12:52:56 · dv8 engine · wasm 734440 bytes -->
+<!-- difem offline build 2026-12-01 15:09:53 · dv8 engine · wasm 734440 bytes -->
 </head>
 <body>
 <header class="top">
@@ -1146,6 +1180,13 @@ details summary { cursor: pointer; color: var(--accent-2); }
   const TX_CHUNK = 960;            // 20 ms at 48 kHz
   const SILENCE_DMR = [0xB9, 0xE8, 0x81, 0x52, 0x61, 0x73, 0x00, 0x2A, 0x6B];
   const SILENCE_DSTAR = [0x9E, 0x8D, 0x32, 0x88, 0x26, 0x1A, 0x3F, 0x61, 0xE8];
+  // Valid 18-byte on-air IMBE silence (FEC included), matching
+  // dv8-p25::consts::SILENCE_IMBE. The engine also substitutes this when its
+  // queue starves; the page uses it to prime the P25 transmitter.
+  const SILENCE_IMBE = [
+    0x14, 0x33, 0xF9, 0xC8, 0x02, 0xCC, 0x7C, 0x3B, 0x51,
+    0x4B, 0x00, 0xB6, 0xAA, 0xE9, 0xBF, 0xA2, 0x89, 0xED,
+  ];
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -1161,7 +1202,11 @@ details summary { cursor: pointer; color: var(--accent-2); }
     serialOpen: false,
     pttLine: 'rts',
     keyed: false,
+    pttPending: false,
+    releasing: false,
+    txToken: 0,
     txActive: false,
+    overMode: null,
     txDelay: 250,
     txTail: 400,
     gain: 0.5,
@@ -1185,6 +1230,7 @@ details summary { cursor: pointer; color: var(--accent-2); }
     frames: [],
     logLines: [],
     lastSyncLog: 0,
+    lastRxError: 0,
     voiceCount: 0,
     monPending: [],
     monLast: 0,
@@ -1228,17 +1274,36 @@ details summary { cursor: pointer; color: var(--accent-2); }
   function loadSettings() {
     try {
       const raw = localStorage.getItem('difem.settings.v1');
-      state.settings = raw ? Object.assign({}, DEFAULTS, JSON.parse(raw)) : structuredCloneSafe(DEFAULTS);
+      state.settings = mergeSettings(raw ? JSON.parse(raw) : null);
     } catch (_) {
       state.settings = structuredCloneSafe(DEFAULTS);
     }
     const s = state.settings;
-    state.mode = s.mode || 'm17';
-    state.pttLine = s.pttLine || 'rts';
+    state.mode = ['m17', 'dmr', 'dstar', 'ysf', 'p25', 'auto'].includes(s.mode) ? s.mode : 'm17';
+    state.pttLine = ['rts', 'dtr', 'manual'].includes(s.pttLine) ? s.pttLine : 'rts';
     state.txDelay = s.txDelay ?? 250;
     state.txTail = s.txTail ?? 400;
     state.gain = s.gain ?? 0.5;
     state.micGain = s.micGain ?? 1;
+  }
+
+  // Deep-merge saved settings over the defaults so a partial/older record
+  // cannot leave e.g. `settings.m17` undefined and break the config panel.
+  function mergeSettings(saved) {
+    const out = structuredCloneSafe(DEFAULTS);
+    if (!saved || typeof saved !== 'object') return out;
+    for (const key of Object.keys(out)) {
+      if (!(key in saved)) continue;
+      const dv = out[key];
+      const sv = saved[key];
+      if (dv && typeof dv === 'object' && !Array.isArray(dv)
+          && sv && typeof sv === 'object' && !Array.isArray(sv)) {
+        out[key] = Object.assign({}, dv, sv);
+      } else {
+        out[key] = sv;
+      }
+    }
+    return out;
   }
 
   function structuredCloneSafe(o) {
@@ -1267,8 +1332,8 @@ class CaptureProcessor extends AudioWorkletProcessor {
     this.n = 0;
   }
   process(inputs) {
-    const input = inputs[0];
-    if (!input || input.length === 0) return true;
+    const input = inputs && inputs[0];
+    if (!input || input.length === 0 || !input[0]) return true;
     const a = input[0];
     const b = input.length > 1 ? input[1] : null;
     for (let i = 0; i < a.length; i++) {
@@ -1299,7 +1364,9 @@ class PlayerProcessor extends AudioWorkletProcessor {
     };
   }
   process(outputs) {
-    const out = outputs[0][0];
+    // Chrome can call process() before an output is wired; guard the graph.
+    const out = outputs && outputs[0] && outputs[0][0];
+    if (!out) return true;
     let i = 0;
     while (i < out.length) {
       if (!this.cur) {
@@ -1324,6 +1391,29 @@ registerProcessor('dv8-player', PlayerProcessor);
   }
 
   // ---------------------------------------------------------------- audio
+  async function openMicStream(deviceId) {
+    const base = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+      channelCount: 1,
+      sampleRate: SR,
+    };
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: Object.assign({}, base, deviceId ? { deviceId: { exact: deviceId } } : {}),
+      });
+    } catch (e) {
+      if (!deviceId) throw e;
+      log('saved input unavailable (' + (e.name || e.message) + '); using default', 'warn');
+      state.settings.input = '';
+      const sel = $('#input-device');
+      if (sel) sel.value = '';
+      saveSettings();
+      return await navigator.mediaDevices.getUserMedia({ audio: base });
+    }
+  }
+
   async function ensureAudio() {
     if (state.ctx) {
       if (state.ctx.state === 'suspended') await state.ctx.resume();
@@ -1334,19 +1424,9 @@ registerProcessor('dv8-player', PlayerProcessor);
     await ctx.audioWorklet.addModule(workletUrl());
 
     const inputId = state.settings.input || $('#input-device').value || '';
-    const constraints = {
-      audio: {
-        deviceId: inputId ? { exact: inputId } : undefined,
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-        channelCount: 1,
-        sampleRate: SR,
-      },
-    };
     let stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia(constraints);
+      stream = await openMicStream(inputId);
     } catch (e) {
       await ctx.close();
       throw new Error('microphone/line input: ' + e.message);
@@ -1385,28 +1465,26 @@ registerProcessor('dv8-player', PlayerProcessor);
 
   async function switchInput(deviceId) {
     if (!state.ctx || !state.capture) return;
-    if (state.audio && state.audio.stream) {
-      for (const t of state.audio.stream.getTracks()) t.stop();
-    }
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        deviceId: deviceId ? { exact: deviceId } : undefined,
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-        channelCount: 1,
-        sampleRate: SR,
-      },
-    });
+    const stream = await openMicStream(deviceId);
     const src = state.ctx.createMediaStreamSource(stream);
     src.connect(state.capture);
+    if (state.audio) {
+      try { state.audio.src.disconnect(); } catch (_) {}
+      for (const t of state.audio.stream.getTracks()) t.stop();
+    }
     state.audio = { stream, src };
     log('input device changed', 'ok');
   }
 
   async function refreshDevices() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
-    const devices = await navigator.mediaDevices.enumerateDevices();
+    let devices;
+    try {
+      devices = await navigator.mediaDevices.enumerateDevices();
+    } catch (e) {
+      log('device enumeration failed: ' + e.message, 'warn');
+      return;
+    }
     const inputs = devices.filter(d => d.kind === 'audioinput');
     const outputs = devices.filter(d => d.kind === 'audiooutput');
     fillSelect($('#input-device'), inputs, state.settings.input, 'Default input');
@@ -1560,8 +1638,27 @@ registerProcessor('dv8-player', PlayerProcessor);
   }
 
   function onCapture(samples) {
-    const vm = state.auto ? state.txMode : state.mode;
-    if (!state.txActive || !vm) return;
+    if (!samples || samples.length === 0) return;
+
+    // Live RX: every captured block is discriminator audio for the engine.
+    // This used to be missing, so the page started but never decoded anything.
+    // No RX processing while keyed: the radio's data port is not receiving,
+    // and in AUTO a stray detection must not switch the transmitter mid-over.
+    if (state.engine && !state.keyed) {
+      try {
+        state.engine.process_rx(samples);
+      } catch (e) {
+        const now = performance.now();
+        if (now - state.lastRxError > 2000) {
+          state.lastRxError = now;
+          log('RX processing failed: ' + e.message, 'bad');
+        }
+      }
+    }
+
+    if (!state.txActive) return;
+    const vm = state.overMode || (state.auto ? state.txMode : state.mode);
+    if (!vm) return;
     let rms = 0;
     for (let i = 0; i < samples.length; i++) rms += samples[i] * samples[i];
     rms = Math.sqrt(rms / Math.max(1, samples.length));
@@ -1636,7 +1733,7 @@ registerProcessor('dv8-player', PlayerProcessor);
       $('#serial-state').textContent = 'connected';
       $('#serial-connect').disabled = true;
       $('#serial-disconnect').disabled = false;
-      $('#chip-ptt').textContent = 'PTT ' + state.pttLine.toUpperCase();
+      updatePttChip();
       log('serial port opened; PTT line forced inactive', 'ok');
     } catch (e) {
       log('serial open failed: ' + e.message, 'bad');
@@ -1645,6 +1742,8 @@ registerProcessor('dv8-player', PlayerProcessor);
 
   async function disconnectSerial() {
     if (!state.serial) return;
+    await setLine(false);
+    forceUnkey();
     try { await state.serial.close(); } catch (_) {}
     state.serial = null;
     state.serialOpen = false;
@@ -1655,10 +1754,14 @@ registerProcessor('dv8-player', PlayerProcessor);
   }
 
   async function setLine(on) {
-    if (!state.serial || !state.serialOpen || state.pttLine === 'manual') return;
+    if (!state.serial || !state.serialOpen) return;
+    // Both lines are always driven; an unkey or a PTT-line change must never
+    // leave a stale high line on the adapter.
     const sig = { dataTerminalReady: false, requestToSend: false };
-    if (state.pttLine === 'dtr') sig.dataTerminalReady = on;
-    else sig.requestToSend = on;
+    if (on && state.pttLine !== 'manual') {
+      if (state.pttLine === 'dtr') sig.dataTerminalReady = true;
+      else sig.requestToSend = true;
+    }
     try {
       await state.serial.setSignals(sig);
     } catch (e) {
@@ -1667,76 +1770,171 @@ registerProcessor('dv8-player', PlayerProcessor);
   }
 
   // ---------------------------------------------------------------- PTT
+  // PTT is an async sequence (audio setup, serial line, key-up delay, tail).
+  // A token cancels a key-up that is overtaken by a release, and `releasing`
+  // keeps a new over from starting until the old tail/line-low finished.
   async function pttOn() {
-    if (state.keyed) return;
+    if (state.keyed || state.pttPending || state.releasing) return;
     if (!state.engine) { log('engine not loaded', 'bad'); return; }
     const vm = state.auto ? state.txMode : state.mode;
     if (!vm) { log('waiting for AUTO to detect a mode', 'warn'); return; }
-    if (!state.ctx) {
-      try { await ensureAudio(); } catch (e) { log('cannot start audio: ' + e.message, 'bad'); return; }
-    }
-    if (state.ctx.state === 'suspended') await state.ctx.resume();
+
+    const token = ++state.txToken;
+    state.pttPending = true;
     state.keyed = true;
+    state.overMode = vm;
     state.pcm8 = [];
     state.frames = state.frames || [];
     $('#ptt-btn').classList.add('on');
     $('#chip-tx').textContent = 'TX keyed';
     $('#chip-tx').className = 'chip tx';
-    await setLine(true);
-    state.engine.key(true);
-    log('PTT on (' + vm + ')', 'warn');
-    await sleep(Math.max(0, state.txDelay));
-    state.txActive = true;
-    if (vm === 'p25') {
-      if (state.p25 && state.p25Source === 'live') {
-        for (let i = 0; i < 4; i++) {
-          try { state.engine.push_imbe(Uint8Array.from(SILENCE_IMBE)); } catch (_) {}
+    try {
+      if (!state.ctx) {
+        try {
+          await ensureAudio();
+        } catch (e) {
+          log('cannot start audio: ' + e.message, 'bad');
+          if (token === state.txToken) await abortPtt(token);
+          return;
         }
-      } else {
-        startP25Feeder();
       }
-    } else if (vm !== 'm17') {
-      if (state.ambe && state.ambeSource === 'live') {
-        // Prime the queue while the encoder's lookahead fills.
-        const silence = vm === 'dstar' ? SILENCE_DSTAR : SILENCE_DMR;
-        for (let i = 0; i < 4; i++) {
-          try { state.engine.push_ambe(Uint8Array.from(silence)); } catch (_) {}
+      if (token !== state.txToken) return;
+      if (state.ctx.state === 'suspended') await state.ctx.resume();
+      if (token !== state.txToken) return;
+
+      await setLine(true);
+      if (token !== state.txToken) return;
+      state.engine.key(true);
+      log('PTT on (' + vm + ')', 'warn');
+      await sleep(Math.max(0, state.txDelay));
+      if (token !== state.txToken || !state.keyed) return;
+
+      state.txActive = true;
+      if (vm === 'p25') {
+        if (state.p25 && state.p25Source === 'live') {
+          for (let i = 0; i < 4; i++) {
+            try { state.engine.push_imbe(Uint8Array.from(SILENCE_IMBE)); } catch (_) {}
+          }
+        } else {
+          startP25Feeder();
         }
-      } else {
-        startAmbeFeeder(vm);
+      } else if (vm !== 'm17') {
+        if (state.ambe && state.ambeSource === 'live') {
+          // Prime the queue while the encoder's lookahead fills.
+          const silence = vm === 'dstar' ? SILENCE_DSTAR : SILENCE_DMR;
+          for (let i = 0; i < 4; i++) {
+            try { state.engine.push_ambe(Uint8Array.from(silence)); } catch (_) {}
+          }
+        } else {
+          startAmbeFeeder(vm);
+        }
       }
+      startPump();
+    } catch (e) {
+      log('PTT on failed: ' + e.message, 'bad');
+      if (token === state.txToken) await abortPtt(token);
+    } finally {
+      if (token === state.txToken) state.pttPending = false;
     }
-    startPump();
   }
 
-  async function pttOff() {
-    if (!state.keyed) return;
-    const vm = state.auto ? state.txMode : state.mode;
+  async function abortPtt(token) {
+    if (token !== state.txToken) return;
     state.keyed = false;
     state.txActive = false;
+    state.overMode = null;
     $('#ptt-btn').classList.remove('on');
-    $('#chip-tx').textContent = 'TX tail';
-    stopAmbeFeeder();
-    if (vm === 'p25' && state.p25 && state.p25Source === 'live') {
-      try {
-        const f = state.p25.flush();
-        if (f.length === 18) state.engine.push_imbe(f);
-      } catch (_) {}
-    } else if (vm && vm !== 'm17' && state.ambe && state.ambeSource === 'live') {
-      try {
-        const c = ambeCodecFor(vm);
-        const delay = state.ambe.delay(c);
-        for (let i = 0; i < delay; i++) state.engine.push_ambe(state.ambe.flush(c));
-      } catch (_) {}
-    }
-    try { state.engine.end_over(); } catch (_) {}
-    log('PTT off, sending terminator/EOT', 'warn');
-    await sleep(Math.max(150, state.txTail));
-    stopPump();
-    await sleep(80);
+    try { state.engine.key(false); } catch (_) {}
     await setLine(false);
     $('#chip-tx').textContent = 'TX idle';
     $('#chip-tx').className = 'chip';
+  }
+
+  // Wait (briefly) for the transmitter's voice queue to empty so end_over()
+  // does not cut off the last frames. The pump keeps running meanwhile.
+  async function drainVoiceQueue(maxMs) {
+    const end = performance.now() + maxMs;
+    while (state.engine && performance.now() < end) {
+      let queued = 0;
+      try { queued = JSON.parse(state.engine.status()).txQueued || 0; } catch (_) { return; }
+      if (!queued) return;
+      await sleep(20);
+    }
+  }
+
+  async function pttOff() {
+    if (state.releasing) return;
+    if (!state.keyed && !state.pttPending) return;
+    state.releasing = true;
+    state.txToken++;              // cancel any in-flight pttOn continuation
+    state.pttPending = false;
+    try {
+      const vm = state.overMode || (state.auto ? state.txMode : state.mode);
+      const wasActive = state.txActive;
+      state.keyed = false;
+      state.txActive = false;
+      state.overMode = null;
+      $('#ptt-btn').classList.remove('on');
+      $('#chip-tx').textContent = 'TX tail';
+      stopAmbeFeeder();
+      if (wasActive && vm === 'p25' && state.p25 && state.p25Source === 'live') {
+        try {
+          const f = state.p25.flush();
+          if (f.length === 18) state.engine.push_imbe(f);
+        } catch (_) {}
+      } else if (wasActive && vm && vm !== 'm17' && state.ambe && state.ambeSource === 'live') {
+        try {
+          const c = ambeCodecFor(vm);
+          const delay = state.ambe.delay(c);
+          for (let i = 0; i < delay; i++) state.engine.push_ambe(state.ambe.flush(c));
+        } catch (_) {}
+      }
+      // Play out the last voice frames before the terminator, otherwise
+      // end_over() jumps the state machine and clips the final syllable.
+      if (wasActive) await drainVoiceQueue(400);
+      try { state.engine.end_over(); } catch (_) {}
+      // Mark the transmitter unkeyed; end_over() alone leaves keyed=true in
+      // the engine, which breaks every over after the first.
+      try { state.engine.key(false); } catch (_) {}
+      // A release that beat the key-up delay still has a terminator queued;
+      // run the pump through the tail so it is emitted and tx goes idle.
+      if (!wasActive && state.player && !state.pumpTimer) startPump();
+      log('PTT off, sending terminator/EOT', 'warn');
+      await sleep(Math.max(150, state.txTail));
+      stopPump();
+      await sleep(80);
+      await setLine(false);
+      $('#chip-tx').textContent = 'TX idle';
+      $('#chip-tx').className = 'chip';
+    } finally {
+      state.releasing = false;
+      state.pttPending = false;
+    }
+  }
+
+  // Last-resort fail safe for page hide/unload: unkey the engine and ask the
+  // serial adapter to drop both lines without waiting for a tail.
+  function forceUnkey() {
+    state.txToken++;
+    state.keyed = false;
+    state.txActive = false;
+    state.pttPending = false;
+    state.overMode = null;
+    stopAmbeFeeder();
+    stopPump();
+    if (state.engine) {
+      try { state.engine.key(false); } catch (_) {}
+    }
+    dropPttLine();
+  }
+
+  function dropPttLine() {
+    if (!state.serial || !state.serialOpen) return;
+    const sig = { dataTerminalReady: false, requestToSend: false };
+    try {
+      const p = state.serial.setSignals(sig);
+      if (p && p.catch) p.catch(() => {});
+    } catch (_) {}
   }
 
   function startPump() {
@@ -1799,7 +1997,8 @@ registerProcessor('dv8-player', PlayerProcessor);
   function updateStatus(st) {
     if (state.auto) {
       const det = st.detected || null;
-      state.txMode = modeKey(det);
+      // Freeze the detected TX mode while an over is in progress.
+      if (!state.keyed) state.txMode = modeKey(det);
       $('#rx-mode').textContent = det || 'AUTO';
       $('#chip-mode').textContent = 'AUTO';
       $('#auto-state').textContent = det
@@ -2014,7 +2213,7 @@ registerProcessor('dv8-player', PlayerProcessor);
   }
 
   function setMode(mode) {
-    if (state.keyed) return;
+    if (state.keyed || state.releasing) return;
     state.auto = mode === 'auto';
     state.mode = mode;
     state.txMode = state.auto ? null : mode;
@@ -2068,6 +2267,14 @@ registerProcessor('dv8-player', PlayerProcessor);
 
   // ---------------------------------------------------------------- selftest
   async function runSelftest(updateUi = true) {
+    if (!state.wasm || !state.engine) {
+      log('self-test: engine is not loaded', 'bad');
+      return { pass: false, out: [] };
+    }
+    if (state.keyed || state.releasing) {
+      log('self-test: finish the current over first', 'warn');
+      return { pass: false, out: [] };
+    }
     const out = [];
     const eng = new state.wasm.Engine();
     const voc = new state.wasm.Codec2Vocoder();
@@ -2218,10 +2425,21 @@ registerProcessor('dv8-player', PlayerProcessor);
     state.settings.mode = state.mode;
     setMode(state.mode);
     try {
+      if (typeof wasm_bindgen !== 'function') {
+        throw new Error('wasm glue missing; build with scripts/build-web.sh');
+      }
       const b64 = window.__DV8_WASM_B64;
-      if (!b64) throw new Error('wasm payload missing (build the page with scripts/build-web.sh)');
-      const bytes = base64ToBytes(b64);
-      await wasm_bindgen({ module_or_path: bytes });
+      if (b64) {
+        // Offline build: the wasm bytes are base64-inlined in the page.
+        await wasm_bindgen({ module_or_path: base64ToBytes(b64) });
+      } else {
+        // Development: load web/pkg/dv8_bg.wasm beside the page. fetch() of a
+        // local file is blocked from file://, so a static server is required.
+        if (location.protocol === 'file:') {
+          throw new Error('source page needs a local HTTP server; open dist/difem.html for file:// use');
+        }
+        await wasm_bindgen({ module_or_path: 'pkg/dv8_bg.wasm' });
+      }
       // In --target no-modules the classes are attached to the wasm_bindgen
       // function itself; the resolved value is the raw wasm exports object.
       state.wasm = wasm_bindgen;
@@ -2242,7 +2460,7 @@ registerProcessor('dv8-player', PlayerProcessor);
         log('IMBE codec failed: ' + e.message, 'bad');
       }
       $('#version').textContent = state.engine.version();
-      $('#engine-state').textContent = 'engine loaded · ' + (state.wasmBytesKb || '') + 'wasm ready';
+      $('#engine-state').textContent = 'engine loaded · wasm ready';
       document.body.dataset.engine = 'ready';
       log('dv8 engine ' + state.engine.version() + ' loaded', 'ok');
       setMode(state.mode);
@@ -2294,8 +2512,28 @@ registerProcessor('dv8-player', PlayerProcessor);
     $('#serial-connect').addEventListener('click', connectSerial);
     $('#serial-disconnect').addEventListener('click', disconnectSerial);
     $('#serial-disconnect').disabled = true;
+    if ('serial' in navigator) {
+      navigator.serial.addEventListener('disconnect', (e) => {
+        if (!state.serial || e.target !== state.serial) return;
+        forceUnkey();
+        state.serial = null;
+        state.serialOpen = false;
+        $('#serial-state').textContent = 'disconnected';
+        $('#serial-connect').disabled = false;
+        $('#serial-disconnect').disabled = true;
+        log('serial adapter disconnected; PTT line forced inactive', 'bad');
+      });
+    }
     $('#ptt-line').value = state.pttLine;
-    $('#ptt-line').addEventListener('change', (e) => { state.pttLine = e.target.value; saveSettings(); updatePttChip(); });
+    updatePttChip();
+    $('#ptt-line').addEventListener('change', (e) => {
+      if (state.keyed) pttOff();
+      state.pttLine = e.target.value;
+      saveSettings();
+      updatePttChip();
+      // Drop a stale high line from the previous selection.
+      if (state.serialOpen) setLine(false);
+    });
     $('#tx-delay').value = state.txDelay;
     $('#tx-tail').value = state.txTail;
     $('#tx-delay').addEventListener('change', (e) => { state.txDelay = Math.max(0, parseInt(e.target.value, 10) || 0); saveSettings(); });
@@ -2319,16 +2557,34 @@ registerProcessor('dv8-player', PlayerProcessor);
     $('#ptt-btn').addEventListener('pointerup', (e) => { e.preventDefault(); pttOff(); });
     $('#ptt-btn').addEventListener('pointercancel', () => pttOff());
     $('#ptt-btn').addEventListener('pointerleave', () => { if (state.keyed) pttOff(); });
+    let spaceHeld = false;
     window.addEventListener('keydown', (e) => {
-      if (e.code === 'Space' && !e.repeat && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) {
-        e.preventDefault();
-        pttOn();
-      }
+      if (e.code !== 'Space' || e.repeat) return;
+      const el = document.activeElement;
+      const tag = (el && el.tagName ? el.tagName : '').toLowerCase();
+      const editing = tag === 'input' || tag === 'textarea' || tag === 'select'
+        || (el && el.isContentEditable);
+      // Let a focused button/link handle its own Space activation; only the
+      // PTT button itself may key the transmitter from the keyboard.
+      const otherControl = (tag === 'button' || tag === 'a') && el.id !== 'ptt-btn';
+      if (editing || otherControl) return;
+      // Do not let a Space tap release a PTT that the mouse is holding.
+      if (state.keyed || state.pttPending || state.releasing) return;
+      e.preventDefault();
+      spaceHeld = true;
+      pttOn();
     });
     window.addEventListener('keyup', (e) => {
-      if (e.code === 'Space') { e.preventDefault(); pttOff(); }
+      if (e.code !== 'Space' || !spaceHeld) return;
+      spaceHeld = false;
+      e.preventDefault();
+      pttOff();
     });
-    window.addEventListener('beforeunload', () => { if (state.keyed) pttOff(); });
+    window.addEventListener('blur', () => {
+      if (spaceHeld) { spaceHeld = false; pttOff(); }
+    });
+    window.addEventListener('pagehide', forceUnkey);
+    window.addEventListener('beforeunload', forceUnkey);
     $('#ptt-test').addEventListener('click', async () => {
       if (!state.serialOpen) { log('connect a serial port first', 'bad'); return; }
       await setLine(true);
