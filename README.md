@@ -48,7 +48,7 @@ serial DTR/RTS ─────────────────────�
 
    ```bash
    docker compose up -d --build
-   # open http://localhost:8080/
+   # open http://localhost:8090/
    ```
 
 3. **Click Enable audio** and grant microphone permission. Device names appear
@@ -133,10 +133,12 @@ after every transmission.
 
 ## Calibration
 
-1. Set **TX level** to 0.5. Transmit the **1 kHz line-up tone** and measure the
-   deviation with the radio's service menu or a second receiver. Aim for about
-   2.4 kHz (the DMR/M17 symbol deviation is 1.944/2.4 kHz; the tone is a rough
-   line-up, not a substitute for a deviation meter).
+1. Set **TX level** to 0.5. Press **1 kHz line-up tone**: the button keys PTT
+   for 2 s and sends the tone through the same radio output path as the digital
+   signal. Measure the deviation with the radio's service menu or a second
+   receiver. Aim for about 2.4 kHz (the DMR/M17 symbol deviation is
+   1.944/2.4 kHz; the tone is a rough line-up, not a substitute for a deviation
+   meter).
 2. Adjust the TX level until the deviation is right and the radio does not clip.
    A too-high level splatters; a too-low level loses range.
 3. Watch the **input level** meter while receiving a known signal. Around
@@ -199,10 +201,11 @@ page first (the image copies `dist/difem.html`), then:
 
 ```bash
 docker compose up -d --build
-# open http://127.0.0.1:8080/
+# open http://127.0.0.1:8090/
 ```
 
-The container runs `nginx:1.29-alpine`, publishes to localhost only, uses a
+The container runs `nginx:1.29-alpine`, is named **`difem-web`** (fixed name in
+`compose.yaml`, no generated `-1` suffix), publishes to localhost only, uses a
 read-only root filesystem, gzips the page, sends no-cache/security headers and
 health-checks `/healthz`. Port and bind address are configurable:
 
@@ -309,6 +312,7 @@ cannot fetch the wasm — use `serve-web.py` or open the built file.
 | Wasm does not load | Open `dist/difem.html`, not the source `web/index.html`; the source page needs HTTP and `web/pkg`. Check the browser console |
 | No RX sync | Enable audio, select the **Radio input (RX)**, check the input level meter moves; the engine needs the flat 9600 discriminator signal |
 | Web Serial missing | Use Chrome/Edge desktop, not Firefox/Safari; localhost if `file://` misbehaves |
+| Radio keys but the other receiver hears silence | Run the **1 kHz line-up tone** (it keys PTT for 2 s) and check the TX meter moves; make sure **Radio output (TX)** is the sound card wired to the radio's data input, not the speakers or **Default**, and unmute/raise that card in the OS mixer |
 | Radio keys but no decode | TX level, DATA SPEED=9600, squelch open, flat (9600) pin not the 1200 pin |
 | Decodes but audio is silent | Check the voice source in the Voice panel and that the page reports xombe/IMBE codecs loaded; choose a **Speaker / monitor** output (the radio output is not a monitor) |
 | No voice transmitted | Select a **Microphone**; the radio input is receive-only and is not used as the operator mic |

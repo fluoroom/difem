@@ -5,13 +5,16 @@ services:
     build:
       context: .
     image: difem-web:local
+    # Fixed name instead of compose's "<project>-<service>-<index>" suffix
+    # (difem-web-1). This service is a singleton, so no scaling is lost.
+    container_name: difem-web
     # Always rebuild: "docker compose up" must not serve a stale dist/difem.html.
     pull_policy: build
     ports:
       # localhost by default: Web Serial needs a secure context, and there is
       # no reason to expose the page to the LAN. Use DIFEM_BIND=0.0.0.0 to
       # publish it deliberately.
-      - "${DIFEM_BIND:-127.0.0.1}:${DIFEM_PORT:-8080}:80"
+      - "${DIFEM_BIND:-127.0.0.1}:${DIFEM_PORT:-8090}:80"
     restart: unless-stopped
     read_only: true
     tmpfs:

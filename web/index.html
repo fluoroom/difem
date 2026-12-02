@@ -72,11 +72,12 @@
     <div id="mode-config"></div>
     <hr>
     <label class="row">TX level <input id="tx-gain" type="range" min="0.02" max="1" step="0.01"> <span id="gain-value" class="mono">0.50</span></label>
+    <div class="meter" title="Audio sent to the radio output"><div id="tx-meter" class="meter-fill"></div></div>
     <div class="row buttons">
       <button id="tone-btn" class="ghost">1 kHz line-up tone</button>
       <button id="apply-config">Apply</button>
     </div>
-    <p class="hint">Start near 0.5 and adjust for roughly 2.4 kHz deviation on the radio's data input. Use the radio's deviation meter or a second receiver.</p>
+    <p class="hint">TX audio to the radio output (<span id="tx-db" class="mono">—</span>). The 1 kHz tone keys PTT for 2 s. Start near 0.5 and adjust for roughly 2.4 kHz deviation on the radio's data input. Use the radio's deviation meter or a second receiver.</p>
     <details>
       <summary>Radio wiring (Yaesu FTM-150 example)</summary>
       <p class="small">FTM-150 DATA jack is a <b>10-pin mini-DIN</b>, not the common 6-pin: pin 1 PKD (TX audio in), pin 2 GND, pin 3 PKS/PTT (ground to transmit), pin 4 RX 9600 (flat discriminator out), pin 5 RX 1200, pins 7-10 programming. Set menu 46 DATA SPEED = 9600 and open the squelch. Other radios differ; verify your manual.</p>

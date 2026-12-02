@@ -65,7 +65,7 @@ Evidence at this snapshot:
 | AUTO RX: five receivers in parallel, header-weighted lock, PTT follows detected mode | working |
 | CLI `demod --mode auto` on WAV captures | working for all five synthesized modes |
 | Imported 72-bit AMBE frames (binary or hex) | working |
-| 1 kHz line-up tone | working |
+| 1 kHz line-up tone (keys PTT for 2 s) and TX output meter | working |
 | Local settings persistence | working |
 | Offline frame/log export | working |
 
@@ -120,6 +120,7 @@ alone leaves the transmitter keyed and breaks later overs.
 | Source page CSS/JS/wasm over HTTP | Chrome 156 headless + `serve-web.py` | pass |
 | Docker Compose static server (gzip, health, browser load) | Docker 29 / nginx 1.29-alpine | pass |
 | Device lists + four independent radio/operator devices | Chrome 156 headless | pass |
+| Line-up tone keys PTT, TX and monitor worklets render into the audio graph, meter resets | Chrome 156 headless | pass |
 | AMBE round-trip (xombe wasm, DMR/YSF + D-STAR) | Node + Chrome, no hardware | pass |
 | P25 IMBE round-trip + golden LDUs | Node/CLI/Chrome, no hardware | pass |
 | Visual layout | Chrome 156 headless screenshot, 1500×1100 | reviewed |

@@ -121,6 +121,10 @@ class Browser {
     const profile = fs.mkdtempSync(path.join(TMP, 'profile-'));
     const args = [
       '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
+      // The suite keys PTT and plays the line-up tone through the real audio
+      // graph; mute the output so a test run never blasts the bench speakers.
+      // The graph (and the analyser assertions) still runs.
+      '--mute-audio',
       '--remote-debugging-port=0',
       `--user-data-dir=${profile}`,
       '--allow-file-access-from-files',
@@ -304,6 +308,63 @@ async function testLiveCapture(wav) {
     check('monitor device selection is applied', monitorPick.skipped || monitorPick.setting === monitorPick.value,
       JSON.stringify(monitorPick));
 
+    const tone = await b.eval(`(async () => {
+      const st = window.difem.state;
+      const calls = [];
+      st.serial = { setSignals: async (s) => { calls.push(s); } };
+      st.serialOpen = true;
+      st.pttLine = 'rts';
+      st.txDelay = 0;
+      const probe = { chunks: 0, nonzero: 0, peak: 0 };
+      const p = st.player;
+      const orig = p.port.postMessage.bind(p.port);
+      p.port.postMessage = (m) => {
+        if (m && m.type === 'pcm' && m.pcm) {
+          let pk = 0;
+          for (let i = 0; i < m.pcm.length; i++) pk = Math.max(pk, Math.abs(m.pcm[i]));
+          probe.chunks++;
+          if (pk > 1e-4) probe.nonzero++;
+          probe.peak = Math.max(probe.peak, pk);
+        }
+        return orig(m);
+      };
+      document.querySelector('#tone-btn').click();
+      await new Promise(r => setTimeout(r, 900));
+      st.player.port.postMessage({ type: 'stats' });
+      await new Promise(r => setTimeout(r, 80));
+      const mid = {
+        line: calls.length ? calls[calls.length - 1].requestToSend : null,
+        chip: document.querySelector('#chip-tx').textContent,
+        meter: document.querySelector('#tx-meter').style.width,
+        db: document.querySelector('#tx-db').textContent,
+        info: window.difem.audioInfo(),
+        stats: st.txStats,
+        ...probe,
+      };
+      await new Promise(r => setTimeout(r, 1600));
+      const after = {
+        line: calls.length ? calls[calls.length - 1].requestToSend : null,
+        calls: calls.length,
+        chip: document.querySelector('#chip-tx').textContent,
+        meter: document.querySelector('#tx-meter').style.width,
+      };
+      st.serial = null;
+      st.serialOpen = false;
+      return { mid, after };
+    })()`);
+    check('line-up tone keys PTT and sends audio', tone.mid.line === true && tone.mid.nonzero >= 10 && tone.mid.peak > 0.1,
+      `line=${tone.mid.line}, chunks=${tone.mid.chunks}, nonzero=${tone.mid.nonzero}, peak=${tone.mid.peak.toFixed(3)}`);
+    check('line-up tone reports TX and updates the meter',
+      tone.mid.chip === 'TX tone' && parseFloat(tone.mid.meter) > 0 && tone.mid.db.endsWith('dBFS'),
+      `chip=${tone.mid.chip}, meter=${tone.mid.meter}, db=${tone.mid.db}`);
+    check('TX worklet renders audio into the output graph',
+      tone.mid.info.ctxState === 'running' && tone.mid.info.player && tone.mid.info.txGraphPeak > 0.05,
+      `ctx=${tone.mid.info.ctxState}, peak=${tone.mid.info.txGraphPeak.toFixed(3)}, sink=${tone.mid.info.ctxSink}, stats=${JSON.stringify(tone.mid.stats)}`);
+    check('line-up tone drops PTT and the meter afterwards',
+      tone.after.line === false && tone.after.calls === 2 && tone.after.chip === 'TX idle'
+        && parseFloat(tone.after.meter) === 0,
+      `line=${tone.after.line}, calls=${tone.after.calls}, chip=${tone.after.chip}, meter=${tone.after.meter}`);
+
     await b.waitFor(`(() => {
       const st = JSON.parse(window.difem.state.engine.status());
       return st.detected === 'DMR' && st.framesOk > 0 && window.difem.state.voiceCount > 0;
@@ -311,11 +372,52 @@ async function testLiveCapture(wav) {
     let st = await b.status();
     check('live RX sync and decoded DMR voice', st.detected === 'DMR' && st.framesOk > 0 && st.voice > 0,
       `detected ${st.detected}, ${st.framesOk} frames, ${st.voice} voice`);
+    const mon = await b.eval(`(async () => {
+      const st = window.difem.state;
+      const fed = st.monStarted || st.monPending.length > 0;
+      const tone = new Float32Array(960);
+      for (let i = 0; i < tone.length; i++) tone[i] = 0.2 * Math.sin(2 * Math.PI * 1000 * i / 48000);
+      st.monitor.port.postMessage({ type: 'pcm', pcm: tone });
+      let peak = 0;
+      for (let i = 0; i < 10 && peak < 0.05; i++) {
+        await new Promise(r => setTimeout(r, 40));
+        peak = Math.max(peak, window.difem.audioInfo().monitorPeak);
+      }
+      return { fed, pending: st.monPending.length, peak, state: window.difem.audioInfo().monitorState,
+        voice: st.voiceCount };
+    })()`);
+    check('decoded RX voice is fed to the monitor worklet', mon.fed && mon.voice > 0,
+      `fed=${mon.fed}, pending=${mon.pending}, voice=${mon.voice}`);
+    check('monitor worklet renders audio into its output graph', mon.state === 'running' && mon.peak > 0.05,
+      JSON.stringify(mon));
 
+    await b.eval(`(() => {
+      const p = window.difem.state.player;
+      if (!p) return 'no player';
+      window.__txProbe = { chunks: 0, nonzero: 0, peak: 0 };
+      const orig = p.port.postMessage.bind(p.port);
+      p.port.postMessage = (m) => {
+        if (m && m.type === 'pcm' && m.pcm) {
+          let pk = 0;
+          for (let i = 0; i < m.pcm.length; i++) {
+            const a = Math.abs(m.pcm[i]);
+            if (a > pk) pk = a;
+          }
+          window.__txProbe.chunks++;
+          if (pk > 1e-4) window.__txProbe.nonzero++;
+          if (pk > window.__txProbe.peak) window.__txProbe.peak = pk;
+        }
+        return orig(m);
+      };
+      return 'installed';
+    })()`);
     await b.ptt('pointerdown');
     await delay(800);
     st = await b.status();
     check('AUTO PTT uses detected mode', st.txKeyed && st.overMode === 'dmr', `overMode=${st.overMode}`);
+    const tx = await b.eval('window.__txProbe');
+    check('TX player receives modulated audio', tx && tx.chunks >= 10 && tx.nonzero >= 10 && tx.peak > 0.01,
+      `chunks=${tx && tx.chunks}, nonzero=${tx && tx.nonzero}, peak=${tx && tx.peak.toFixed(3)}`);
     const micFrames = await b.eval('window.difem.state.micFrames');
     check('operator microphone feeds the voice encoder', micFrames > 0, `${micFrames} mic frames`);
     await b.ptt('pointerup');

@@ -32,6 +32,8 @@
     keyed: false,
     pttPending: false,
     releasing: false,
+    toneBusy: false,
+    tonePhase: 0,
     txToken: 0,
     txActive: false,
     overMode: null,
@@ -44,7 +46,11 @@
     ctx: null,
     monCtx: null,
     player: null,
+    txAnalyser: null,
+    txStats: null,
     monitor: null,
+    monitorAnalyser: null,
+    monitorStats: null,
     down: null,
     pcm8: [],
     ambe: null,
@@ -206,15 +212,25 @@ class PlayerProcessor extends AudioWorkletProcessor {
     this.q = [];
     this.cur = null;
     this.pos = 0;
+    this.calls = 0;
+    this.filled = 0;
+    this.lastOut = -1;
     this.port.onmessage = (e) => {
       const m = e.data;
       if (m.type === 'pcm') this.q.push(m.pcm);
       else if (m.type === 'clear') { this.q = []; this.cur = null; this.pos = 0; }
+      else if (m.type === 'stats') {
+        this.port.postMessage({ type: 'stats', calls: this.calls, filled: this.filled,
+          queued: this.q.length, lastOut: this.lastOut });
+      }
     };
   }
-  process(outputs) {
-    // Chrome can call process() before an output is wired; guard the graph.
+  process(inputs, outputs) {
+    // process(inputs, outputs): the player is a source, so the first argument
+    // (inputs) is empty; the audio must be written to the second argument.
+    this.calls++;
     const out = outputs && outputs[0] && outputs[0][0];
+    this.lastOut = out ? out.length : -1;
     if (!out) return true;
     let i = 0;
     while (i < out.length) {
@@ -229,6 +245,7 @@ class PlayerProcessor extends AudioWorkletProcessor {
       i += n;
       if (this.pos >= this.cur.length) this.cur = null;
     }
+    this.filled += out.length;
     return true;
   }
 }
@@ -290,6 +307,26 @@ registerProcessor('dv8-player', PlayerProcessor);
     }
   }
 
+  // Route a context to the saved device. A stale/unplugged device must not
+  // leave the UI claiming it is in use: fall back to the system default and
+  // clear the saved id so the status line and the next over are honest.
+  async function applySink(ctx, kind) {
+    if (!ctx || !ctx.setSinkId) return;
+    const key = kind === 'radio' ? 'radioOutput' : 'monitorOutput';
+    const el = $(kind === 'radio' ? '#radio-output' : '#monitor-output');
+    const id = state.settings[key] || (el ? el.value : '') || '';
+    if (!id) return;
+    try {
+      await ctx.setSinkId(id);
+    } catch (e) {
+      log(kind + ' output selection failed (' + e.message + '); using the system default', 'bad');
+      state.settings[key] = '';
+      if (el) el.value = '';
+      saveSettings();
+      try { await ctx.setSinkId(''); } catch (_) {}
+    }
+  }
+
   async function ensureAudio() {
     if (state.ctx) {
       if (state.ctx.state === 'suspended') await state.ctx.resume();
@@ -297,7 +334,7 @@ registerProcessor('dv8-player', PlayerProcessor);
       return;
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error('audio devices need a secure context: open http://localhost:8080 or an HTTPS origin, not a LAN HTTP address');
+      throw new Error('audio devices need a secure context: open http://localhost:8090 or an HTTPS origin, not a LAN HTTP address');
     }
     const ctx = new AudioContext({ sampleRate: SR, latencyHint: 'interactive' });
     await ctx.resume();
@@ -334,8 +371,18 @@ registerProcessor('dv8-player', PlayerProcessor);
     state.pcm8 = [];
 
     const player = new AudioWorkletNode(ctx, 'dv8-player', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
-    player.connect(ctx.destination);
+    // Measure what the worklet actually renders, not just what the main thread
+    // posts: an AnalyserNode between the player and the destination separates
+    // "the graph is silent" from "the selected device is silent".
+    const txAnalyser = ctx.createAnalyser();
+    txAnalyser.fftSize = 1024;
+    player.connect(txAnalyser);
+    txAnalyser.connect(ctx.destination);
     state.player = player;
+    state.txAnalyser = txAnalyser;
+    player.port.onmessage = (e) => {
+      if (e.data && e.data.type === 'stats') state.txStats = e.data;
+    };
 
     // Decoded RX voice goes to its own AudioContext so the monitor device can
     // be a speaker/headphone while the radio output stays on the modulator.
@@ -345,8 +392,15 @@ registerProcessor('dv8-player', PlayerProcessor);
       await monCtx.resume();
       await monCtx.audioWorklet.addModule(workletUrl());
       const monitor = new AudioWorkletNode(monCtx, 'dv8-player', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
-      monitor.connect(monCtx.destination);
+      const monitorAnalyser = monCtx.createAnalyser();
+      monitorAnalyser.fftSize = 1024;
+      monitor.connect(monitorAnalyser);
+      monitorAnalyser.connect(monCtx.destination);
       state.monitor = monitor;
+      state.monitorAnalyser = monitorAnalyser;
+      monitor.port.onmessage = (e) => {
+        if (e.data && e.data.type === 'stats') state.monitorStats = e.data;
+      };
     } catch (e) {
       log('monitor output unavailable: ' + e.message, 'warn');
       if (monCtx) { try { await monCtx.close(); } catch (_) {} }
@@ -355,14 +409,8 @@ registerProcessor('dv8-player', PlayerProcessor);
     }
     state.monCtx = monCtx;
 
-    const outputId = state.settings.radioOutput || $('#radio-output').value || '';
-    if (outputId && ctx.setSinkId) {
-      try { await ctx.setSinkId(outputId); } catch (e) { log('radio output selection failed: ' + e.message, 'warn'); }
-    }
-    const monitorId = state.settings.monitorOutput || $('#monitor-output').value || '';
-    if (monCtx && monitorId && monCtx.setSinkId) {
-      try { await monCtx.setSinkId(monitorId); } catch (e) { log('monitor output selection failed: ' + e.message, 'warn'); }
-    }
+    await applySink(ctx, 'radio');
+    await applySink(monCtx, 'monitor');
 
     $('#audio-start').textContent = 'Audio running';
     $('#audio-start').disabled = true;
@@ -371,16 +419,17 @@ registerProcessor('dv8-player', PlayerProcessor);
     log('audio started at ' + ctx.sampleRate + ' Hz', 'ok');
   }
 
+  function deviceLabel(selectId, fallback) {
+    const sel = $(selectId);
+    const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
+    return opt && opt.textContent ? opt.textContent : fallback;
+  }
+
   function audioStatusText() {
-    const label = (id, fallback) => {
-      const sel = $(id);
-      const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
-      return opt && opt.textContent ? opt.textContent : fallback;
-    };
-    return 'Audio running at 48 kHz · radio in: ' + label('#radio-input', 'default')
-      + ' · radio TX: ' + label('#radio-output', 'default')
-      + ' · mic: ' + (state.micAudio ? label('#mic-input', 'default') : 'unavailable')
-      + ' · monitor: ' + (state.monCtx ? label('#monitor-output', 'default') : 'unavailable');
+    return 'Audio running at 48 kHz · radio in: ' + deviceLabel('#radio-input', 'default')
+      + ' · radio TX: ' + deviceLabel('#radio-output', 'default')
+      + ' · mic: ' + (state.micAudio ? deviceLabel('#mic-input', 'default') : 'unavailable')
+      + ' · monitor: ' + (state.monCtx ? deviceLabel('#monitor-output', 'default') : 'unavailable');
   }
 
   async function switchInput(kind, deviceId) {
@@ -705,6 +754,7 @@ registerProcessor('dv8-player', PlayerProcessor);
   // A token cancels a key-up that is overtaken by a release, and `releasing`
   // keeps a new over from starting until the old tail/line-low finished.
   async function pttOn() {
+    if (state.toneBusy) { log('line-up tone in progress', 'warn'); return; }
     if (state.keyed || state.pttPending || state.releasing) return;
     if (!state.engine) { log('engine not loaded', 'bad'); return; }
     const vm = state.auto ? state.txMode : state.mode;
@@ -736,7 +786,8 @@ registerProcessor('dv8-player', PlayerProcessor);
       await setLine(true);
       if (token !== state.txToken) return;
       state.engine.key(true);
-      log('PTT on (' + vm + ')', 'warn');
+      log('PTT on (' + vm + ') → ' + deviceLabel('#radio-output', 'default output')
+        + ' [' + state.ctx.state + ']', 'warn');
       await sleep(Math.max(0, state.txDelay));
       if (token !== state.txToken || !state.keyed) return;
 
@@ -868,12 +919,75 @@ registerProcessor('dv8-player', PlayerProcessor);
     } catch (_) {}
   }
 
-  function startPump() {
+  function fillTone(buf) {
+    // Line-up level: half the TX-level setting, matching the level the
+    // calibration procedure in the README assumes.
+    const amp = Math.max(0.02, state.gain) * 0.5;
+    const step = 2 * Math.PI * 1000 / SR;
+    for (let i = 0; i < buf.length; i++) {
+      buf[i] = amp * Math.sin(state.tonePhase);
+      state.tonePhase += step;
+      if (state.tonePhase >= 2 * Math.PI) state.tonePhase -= 2 * Math.PI;
+    }
+  }
+
+  // Peak actually rendered by the worklet (post-worklet, pre-device).
+  function txGraphPeak() {
+    return peakOf(state.txAnalyser);
+  }
+
+  function peakOf(analyser) {
+    if (!analyser) return 0;
+    const buf = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(buf);
+    let peak = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const a = Math.abs(buf[i]);
+      if (a > peak) peak = a;
+    }
+    return peak;
+  }
+
+  function audioInfo() {
+    const peak = txGraphPeak();
+    return {
+      ctxState: state.ctx ? state.ctx.state : 'none',
+      ctxSink: state.ctx ? state.ctx.sinkId : '',
+      ctxRate: state.ctx ? state.ctx.sampleRate : 0,
+      ctxTime: state.ctx ? state.ctx.currentTime : 0,
+      player: !!state.player,
+      txGraphPeak: peak,
+      txGraphDb: peak > 0.0005 ? 20 * Math.log10(peak) : null,
+      monitorState: state.monCtx ? state.monCtx.state : 'none',
+      monitorSink: state.monCtx ? state.monCtx.sinkId : '',
+      monitorPeak: peakOf(state.monitorAnalyser),
+      monitorStats: state.monitorStats,
+      selectedRadioOut: state.ctx ? deviceLabel('#radio-output', 'default') : '',
+    };
+  }
+
+  // Show the audio the page is actually handing to the radio output device.
+  function updateTxMeter(buf) {
+    let peak = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const a = Math.abs(buf[i]);
+      if (a > peak) peak = a;
+    }
+    const bar = $('#tx-meter');
+    if (bar) bar.style.width = Math.min(100, peak * 100).toFixed(1) + '%';
+    const label = $('#tx-db');
+    if (label) label.textContent = peak > 0.0005 ? (20 * Math.log10(peak)).toFixed(1) + ' dBFS' : '—';
+  }
+
+  function startPump(source = 'engine') {
     if (!state.player) return;
     state.player.port.postMessage({ type: 'clear' });
+    state.tonePhase = 0;
     const pumpOnce = () => {
       const buf = new Float32Array(TX_CHUNK);
-      try { state.engine.pull_tx(buf); } catch (_) {}
+      if (source === 'tone') fillTone(buf);
+      else { try { state.engine.pull_tx(buf); } catch (_) {} }
+      updateTxMeter(buf);
       state.player.port.postMessage({ type: 'pcm', pcm: buf });
     };
     for (let i = 0; i < 5; i++) pumpOnce();
@@ -884,6 +998,7 @@ registerProcessor('dv8-player', PlayerProcessor);
     if (state.pumpTimer) clearInterval(state.pumpTimer);
     state.pumpTimer = null;
     if (state.player) state.player.port.postMessage({ type: 'clear' });
+    updateTxMeter(new Float32Array(0));
   }
 
   function startAmbeFeeder(mode = state.mode) {
@@ -947,8 +1062,10 @@ registerProcessor('dv8-player', PlayerProcessor);
     $('#status-ber').textContent = st.framesOk + ' ok / ' + st.framesBad + ' bad';
     $('#chip-rx').textContent = st.synced ? 'RX synced' : 'RX idle';
     $('#chip-rx').className = 'chip' + (st.synced ? ' ok' : '');
-    $('#chip-tx').textContent = st.txKeyed ? 'TX keyed' : (st.txIdle ? 'TX idle' : 'TX tail');
-    $('#chip-tx').className = 'chip' + (st.txKeyed ? ' tx' : '');
+    $('#chip-tx').textContent = state.toneBusy
+      ? 'TX tone'
+      : (st.txKeyed ? 'TX keyed' : (st.txIdle ? 'TX idle' : 'TX tail'));
+    $('#chip-tx').className = 'chip' + ((st.txKeyed || state.toneBusy) ? ' tx' : '');
   }
 
   function handleEvent(ev) {
@@ -1333,16 +1450,42 @@ registerProcessor('dv8-player', PlayerProcessor);
 
   // ---------------------------------------------------------------- tone
   async function playTone() {
-    try { await ensureAudio(); } catch (e) { log(e.message, 'bad'); return; }
-    const ctx = state.ctx;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.frequency.value = 1000;
-    gain.gain.value = Math.max(0.01, state.gain) * 0.5;
-    osc.connect(gain).connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 2.0);
-    log('1 kHz line-up tone, 2 s at ' + (gain.gain.value * 100).toFixed(0) + '% FS', 'warn');
+    if (state.toneBusy) return;
+    if (state.keyed || state.pttPending || state.releasing) {
+      log('finish the current over before the line-up tone', 'warn');
+      return;
+    }
+    state.toneBusy = true;
+    const canKey = state.serialOpen && state.pttLine !== 'manual';
+    try {
+      await ensureAudio();
+      if (!state.player) throw new Error('audio player is not running');
+      if (canKey) {
+        await setLine(true);
+        await sleep(Math.max(0, state.txDelay));
+      }
+      startPump('tone');
+      log('1 kHz line-up tone, 2 s' + (canKey
+        ? ', PTT keyed on ' + state.pttLine.toUpperCase()
+        : ' (PTT not keyed: connect serial or key the radio manually)'), 'warn');
+      await sleep(400);
+      const info = audioInfo();
+      log('TX graph: context ' + info.ctxState + ', sink "' + (info.selectedRadioOut || 'default')
+        + '", worklet ' + (info.txGraphPeak > 0.0005
+          ? info.txGraphDb.toFixed(1) + ' dBFS'
+          : 'SILENT'), info.txGraphPeak > 0.0005 ? 'ok' : 'bad');
+      await sleep(1600);
+      stopPump();
+      if (canKey) {
+        await sleep(100);
+        await setLine(false);
+      }
+    } catch (e) {
+      log('line-up tone failed: ' + e.message, 'bad');
+      if (canKey) { try { await setLine(false); } catch (_) {} }
+    } finally {
+      state.toneBusy = false;
+    }
   }
 
   // ---------------------------------------------------------------- boot
@@ -1375,6 +1518,7 @@ registerProcessor('dv8-player', PlayerProcessor);
       // function itself; the resolved value is the raw wasm exports object.
       state.wasm = wasm_bindgen;
       state.engine = new state.wasm.Engine();
+      state.engine.set_tx_gain(state.gain);
       state.codec = new state.wasm.Codec2Vocoder();
       try {
         state.ambe = new AmbeCodec(state.engine.ambe_wasm());
@@ -1428,7 +1572,7 @@ registerProcessor('dv8-player', PlayerProcessor);
     $$('.mode-tab').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
     seedDeviceSelects();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      $('#audio-state').textContent = 'Audio devices need a secure context (localhost or HTTPS). Open http://localhost:8080, not a LAN HTTP address.';
+      $('#audio-state').textContent = 'Audio devices need a secure context (localhost or HTTPS). Open http://localhost:8090, not a LAN HTTP address.';
     }
     const canRouteOutput = typeof AudioContext !== 'undefined'
       && 'setSinkId' in AudioContext.prototype;
@@ -1485,8 +1629,15 @@ registerProcessor('dv8-player', PlayerProcessor);
       try {
         await state.ctx.setSinkId(state.settings.radioOutput);
         $('#audio-state').textContent = audioStatusText();
-        log('radio output device changed', 'ok');
-      } catch (err) { log('radio output switch failed: ' + err.message, 'bad'); }
+        log('radio output device changed to ' + deviceLabel('#radio-output', 'default'), 'ok');
+      } catch (err) {
+        log('radio output switch failed (' + err.message + '); using the system default', 'bad');
+        state.settings.radioOutput = '';
+        e.target.value = '';
+        saveSettings();
+        try { await state.ctx.setSinkId(''); } catch (_) {}
+        $('#audio-state').textContent = audioStatusText();
+      }
     });
     $('#monitor-output').addEventListener('change', async (e) => {
       state.settings.monitorOutput = e.target.value;
@@ -1499,8 +1650,15 @@ registerProcessor('dv8-player', PlayerProcessor);
       try {
         await state.monCtx.setSinkId(state.settings.monitorOutput);
         $('#audio-state').textContent = audioStatusText();
-        log('monitor output device changed', 'ok');
-      } catch (err) { log('monitor switch failed: ' + err.message, 'bad'); }
+        log('monitor output device changed to ' + deviceLabel('#monitor-output', 'default'), 'ok');
+      } catch (err) {
+        log('monitor switch failed (' + err.message + '); using the system default', 'bad');
+        state.settings.monitorOutput = '';
+        e.target.value = '';
+        saveSettings();
+        try { await state.monCtx.setSinkId(''); } catch (_) {}
+        $('#audio-state').textContent = audioStatusText();
+      }
     });
     $('#serial-connect').addEventListener('click', connectSerial);
     $('#serial-disconnect').addEventListener('click', disconnectSerial);
@@ -1615,6 +1773,7 @@ registerProcessor('dv8-player', PlayerProcessor);
     state,
     version: () => (state.engine ? state.engine.version() : 'unloaded'),
     selftest: () => runSelftest(true),
+    audioInfo,
     log,
   };
 
