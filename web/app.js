@@ -87,6 +87,7 @@
     txTail: 400,
     gain: 0.5,
     micGain: 1,
+    rxPolarity: 'normal',
     m17: { src: 'N0CALL', dst: '@ALL', type: 5, text: '' },
     dmr: { cc: 1, slot: 1, src: 1234567, dst: 9, private: false },
     dstar: { mycall: 'N0CALL', urcall: 'CQCQCQ', rpt1: 'DIRECT', rpt2: 'DIRECT', suffix: '' },
@@ -125,6 +126,7 @@
     state.txTail = s.txTail ?? 400;
     state.gain = s.gain ?? 0.5;
     state.micGain = s.micGain ?? 1;
+    if (s.rxPolarity !== 'inverted') s.rxPolarity = 'normal';
   }
 
   // v1 stored one input/output pair plus a monitor. The page now has separate
@@ -171,6 +173,7 @@
     s.txTail = state.txTail;
     s.gain = state.gain;
     s.micGain = state.micGain;
+    s.rxPolarity = state.settings.rxPolarity === 'inverted' ? 'inverted' : 'normal';
     s.radioInput = $('#radio-input').value || s.radioInput;
     s.radioOutput = $('#radio-output').value || s.radioOutput;
     s.micInput = $('#mic-input').value || s.micInput;
@@ -963,6 +966,8 @@ registerProcessor('dv8-player', PlayerProcessor);
       monitorPeak: peakOf(state.monitorAnalyser),
       monitorStats: state.monitorStats,
       selectedRadioOut: state.ctx ? deviceLabel('#radio-output', 'default') : '',
+      rxPolarity: state.settings.rxPolarity,
+      rxInverted: !!(state.engine && state.engine.rx_inverted()),
     };
   }
 
@@ -1260,6 +1265,19 @@ registerProcessor('dv8-player', PlayerProcessor);
     }
   }
 
+  // Manual test aid for a radio or interface that presents the discriminator
+  // upside down. The engine negates every RX sample before the mode receivers.
+  function applyRxPolarity(verbose = true) {
+    const inverted = state.settings.rxPolarity === 'inverted';
+    if (state.engine) {
+      try { state.engine.set_rx_inverted(inverted); } catch (_) {}
+    }
+    document.body.dataset.rxPolarity = inverted ? 'inverted' : 'normal';
+    if (verbose) {
+      log('RX polarity ' + (inverted ? 'inverted' : 'normal') + ' (manual); receiver state reset', 'warn');
+    }
+  }
+
   function setMode(mode) {
     if (state.keyed || state.releasing) return;
     state.auto = mode === 'auto';
@@ -1519,6 +1537,7 @@ registerProcessor('dv8-player', PlayerProcessor);
       state.wasm = wasm_bindgen;
       state.engine = new state.wasm.Engine();
       state.engine.set_tx_gain(state.gain);
+      applyRxPolarity(false);
       state.codec = new state.wasm.Codec2Vocoder();
       try {
         state.ambe = new AmbeCodec(state.engine.ambe_wasm());
@@ -1591,6 +1610,12 @@ registerProcessor('dv8-player', PlayerProcessor);
       }
     });
     $('#refresh-devices').addEventListener('click', refreshDevices);
+    $('#rx-polarity').value = state.settings.rxPolarity === 'inverted' ? 'inverted' : 'normal';
+    $('#rx-polarity').addEventListener('change', (e) => {
+      state.settings.rxPolarity = e.target.value === 'inverted' ? 'inverted' : 'normal';
+      saveSettings();
+      applyRxPolarity();
+    });
     if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
       navigator.mediaDevices.addEventListener('devicechange', () => { refreshDevices(); });
     }

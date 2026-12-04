@@ -35,6 +35,12 @@
     <h2>Devices &amp; keying</h2>
     <h3 class="device-heading">Radio interface</h3>
     <label class="row" title="Capture device: the radio's 9600 baud discriminator/data output">Radio input (RX) <select id="radio-input"></select></label>
+    <label class="row" title="Manual test aid: flip the discriminator if the radio or sound card inverts it">RX polarity
+      <select id="rx-polarity">
+        <option value="normal">Normal</option>
+        <option value="inverted">Inverted</option>
+      </select>
+    </label>
     <label class="row" title="Playback device: the radio's 9600 baud modulator/data input">Radio output (TX) <select id="radio-output"></select></label>
     <h3 class="device-heading">Operator audio</h3>
     <label class="row" title="Microphone used to encode your voice for transmission">Microphone <select id="mic-input"></select></label>

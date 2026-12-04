@@ -249,6 +249,54 @@ async function testOfflinePage() {
       .map(id => document.getElementById(id).options.length)`);
     check('device selects are populated before permission', seeded.every(n => n >= 1), `options=${seeded.join(',')}`);
 
+    const polarity = await b.eval(`(() => {
+      const w = window.difem.state.wasm;
+      const SIL = Uint8Array.from([0xB9, 0xE8, 0x81, 0x52, 0x61, 0x73, 0x00, 0x2A, 0x6B]);
+      const tx = new w.Engine();
+      tx.set_mode('dmr');
+      tx.configure_dmr(1, 1, 0x1234, 0x56, false);
+      tx.key(true);
+      const chunk = new Float32Array(960);
+      const audio = [];
+      for (let i = 0; i < 150; i++) {
+        tx.push_ambe(SIL);
+        tx.pull_tx(chunk);
+        audio.push(chunk.slice());
+      }
+      tx.free();
+      const run = (override) => {
+        const rx = new w.Engine();
+        rx.set_mode('dmr');
+        rx.set_rx_inverted(override);
+        let voices = 0;
+        for (const block of audio) {
+          const inv = new Float32Array(block.length);
+          for (let i = 0; i < block.length; i++) inv[i] = -block[i];
+          rx.process_rx(inv);
+          for (const e of JSON.parse(rx.poll())) if (e.t === 'voice') voices++;
+        }
+        const flag = rx.rx_inverted();
+        rx.free();
+        return { voices, flag };
+      };
+      const plain = run(false);
+      const fixed = run(true);
+      const sel = document.querySelector('#rx-polarity');
+      sel.value = 'inverted';
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      const uiOn = window.difem.state.engine.rx_inverted();
+      sel.value = 'normal';
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      const uiOff = window.difem.state.engine.rx_inverted();
+      return { plain, fixed, uiOn, uiOff, attr: document.body.dataset.rxPolarity };
+    })()`);
+    check('manual RX polarity recovers inverted DMR voice',
+      polarity.plain.voices < 10 && polarity.fixed.voices > 100,
+      `plain=${polarity.plain.voices}, inverted=${polarity.fixed.voices}`);
+    check('RX polarity control reaches the engine',
+      polarity.uiOn === true && polarity.uiOff === false && polarity.attr === 'normal',
+      `on=${polarity.uiOn}, off=${polarity.uiOff}, attr=${polarity.attr}`);
+
     await b.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     const narrow = await b.eval('({ scrollWidth: document.documentElement.scrollWidth, innerWidth })');
     await b.send('Emulation.clearDeviceMetricsOverride');

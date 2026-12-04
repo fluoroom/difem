@@ -74,6 +74,7 @@ operator path:
 | Group | Control | What to choose |
 |---|---|---|
 | Radio | **Radio input (RX)** | The sound-card **input** wired to the radio's 9600 baud discriminator/data output. |
+| Radio | **RX polarity** | Manual test aid. Leave **Normal** unless a known-good signal syncs but decodes nothing; then try **Inverted**. Some radios and interfaces present the discriminator upside down. |
 | Radio | **Radio output (TX)** | The sound-card **output** wired to the radio's modulator/data input. Not a listening speaker. |
 | Operator | **Microphone** | The microphone used to encode your voice for transmission. This is separate from the radio input, so the radio's discriminator audio is never treated as your voice. |
 | Operator | **Speaker / monitor** | Speakers or headphones where decoded receive voice is played. Defaults to the system output and is separate from the radio output. |
@@ -263,6 +264,8 @@ cd dv8 && cargo test --workspace && cargo run -p dv8-cli -- selftest
 
 # scan a captured WAV and decode the detected mode
 cargo run -p dv8-cli -- demod --mode auto --in capture.wav --voice-out voice.wav
+# add --invert if the capture has inverted discriminator polarity
+cargo run -p dv8-cli -- demod --mode dmr --in capture.wav --voice-out voice.wav --invert
 
 # page build (single offline file in dist/)
 ./scripts/build-web.sh
@@ -311,12 +314,13 @@ cannot fetch the wasm — use `serve-web.py` or open the built file.
 | Page is unstyled / buttons do nothing | You opened the source `web/index.html` from `file://` without a build. Open `dist/difem.html`, or run `./scripts/build-web.sh` once and `python3 scripts/serve-web.py` |
 | Wasm does not load | Open `dist/difem.html`, not the source `web/index.html`; the source page needs HTTP and `web/pkg`. Check the browser console |
 | No RX sync | Enable audio, select the **Radio input (RX)**, check the input level meter moves; the engine needs the flat 9600 discriminator signal |
+| No RX voice on a DMR control/rest channel | Expected: DMR RX requires voice-burst continuity (60 ms spacing), so isolated voice syncs from a data channel are rejected. Tune to an active voice call; the first 60 ms burst of a call is dropped |
 | Web Serial missing | Use Chrome/Edge desktop, not Firefox/Safari; localhost if `file://` misbehaves |
 | Radio keys but the other receiver hears silence | Run the **1 kHz line-up tone** (it keys PTT for 2 s) and check the TX meter moves; make sure **Radio output (TX)** is the sound card wired to the radio's data input, not the speakers or **Default**, and unmute/raise that card in the OS mixer |
 | Radio keys but no decode | TX level, DATA SPEED=9600, squelch open, flat (9600) pin not the 1200 pin |
 | Decodes but audio is silent | Check the voice source in the Voice panel and that the page reports xombe/IMBE codecs loaded; choose a **Speaker / monitor** output (the radio output is not a monitor) |
 | No voice transmitted | Select a **Microphone**; the radio input is receive-only and is not used as the operator mic |
-| Inverted/no sync | Try the other polarity; the engine normally resolves it, but a very low level can prevent it |
+| Inverted/no sync | Select **RX polarity → Inverted** and retry; the DMR/YSF/P25 sync detectors are polarity-sensitive and some radios or interfaces invert the discriminator. The setting applies to every mode and resets the receivers. |
 | PTT never releases | The page forces both lines low on open and after every over; unplug the adapter if a driver latches |
 
 ## Credits
