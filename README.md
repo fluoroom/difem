@@ -154,16 +154,19 @@ after every transmission.
 | Mode | Voice TX | Voice RX | Framing / metadata |
 |---|---|---|---|
 | **M17** | live microphone via Codec2 3200 | decoded to the speaker | LSF, callsigns, text META, stream, EOT |
-| **DMR** | live microphone via xombe AMBE+2, silence or imported frames | decoded to the speaker via xombe | colour code, slot, TG/ID, Voice LC header, terminator |
+| **DMR** | live microphone via xombe AMBE+2, silence or imported frames | decoded to the speaker via xombe; tolerates high-but-correctable error rates (real 434.200 capture) | colour code, slot, TG/ID, Voice LC header, terminator |
 | **D-STAR** | live microphone via xombe AMBE 2400, silence or imported frames | decoded to the speaker via xombe | callsigns, repeater fields, header, slow data, EOT |
 | **YSF / C4FM** | live microphone via xombe AMBE+2, silence or imported frames | decoded to the speaker via xombe | callsigns, DG-ID, FICH, CSD, V/D Mode 1 voice |
 | **P25** | live microphone via blip25 IMBE, silence | decoded to the speaker via blip25 | Phase 1 C4FM, NAC, LDU1/2, RS/Hamming link control, source/destination IDs, TDU |
-| **AUTO** | uses the detected mode | all five receivers run in parallel; locks on validated headers | mode label + detection state; PTT follows the detected mode |
+| **AUTO** | uses the detected mode | all five receivers run in parallel; 48-bit DMR sync outweighs M17's 16-bit sync, M17 voice needs a CRC-valid LSF | mode label + detection state; PTT follows the detected mode |
 
 **AUTO RX** feeds the same discriminator audio to all five receivers and locks
-onto the mode whose validated headers lead. PTT then uses that mode; configure
-each mode once in its own tab. This is heuristic detection, not a parallel
-multi-mode decoder.
+onto the mode with the strongest recent evidence. Sync length matters: DMR's
+48-bit sync is weighted above M17's 16-bit sync, and M17 voice is ignored until
+a CRC-valid LSF header, because discriminator noise produces M17 syncs
+continuously. PTT then uses that mode; configure each mode once in its own tab.
+This is heuristic detection, not a parallel multi-mode decoder; force a mode if
+a noise-only tail confuses it.
 
 **All voice codecs live in dv8.** DMR, D-STAR and YSF use
 [`xombe`](https://github.com/x0rro/xombe) (MIT) in `dv8-ambe`; P25 Phase 1 uses
@@ -319,6 +322,7 @@ cannot fetch the wasm — use `serve-web.py` or open the built file.
 | Radio keys but the other receiver hears silence | Run the **1 kHz line-up tone** (it keys PTT for 2 s) and check the TX meter moves; make sure **Radio output (TX)** is the sound card wired to the radio's data input, not the speakers or **Default**, and unmute/raise that card in the OS mixer |
 | Radio keys but no decode | TX level, DATA SPEED=9600, squelch open, flat (9600) pin not the 1200 pin |
 | Decodes but audio is silent | Check the voice source in the Voice panel and that the page reports xombe/IMBE codecs loaded; choose a **Speaker / monitor** output (the radio output is not a monitor) |
+| DMR syncs but the audio is very quiet/clipped | A marginal signal can sit near the FEC limit; check the 9600-port level and recording gain. The xombe error rule now plays correctable frames instead of muting them, but it cannot repair a signal that is too poor |
 | No voice transmitted | Select a **Microphone**; the radio input is receive-only and is not used as the operator mic |
 | Inverted/no sync | Select **RX polarity → Inverted** and retry; the DMR/YSF/P25 sync detectors are polarity-sensitive and some radios or interfaces invert the discriminator. The setting applies to every mode and resets the receivers. |
 | PTT never releases | The page forces both lines low on open and after every over; unplug the adapter if a driver latches |

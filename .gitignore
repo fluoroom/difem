@@ -4,6 +4,7 @@
 /build/
 /.cargo/
 /node_modules/
+/.work/
 
 # generated wasm bindings; the single-file build in dist/ is committed
 /web/pkg/

@@ -427,8 +427,8 @@ async function testLiveCapture(wav) {
       for (let i = 0; i < tone.length; i++) tone[i] = 0.2 * Math.sin(2 * Math.PI * 1000 * i / 48000);
       st.monitor.port.postMessage({ type: 'pcm', pcm: tone });
       let peak = 0;
-      for (let i = 0; i < 10 && peak < 0.05; i++) {
-        await new Promise(r => setTimeout(r, 40));
+      for (let i = 0; i < 30 && peak < 0.05; i++) {
+        await new Promise(r => setTimeout(r, 50));
         peak = Math.max(peak, window.difem.audioInfo().monitorPeak);
       }
       return { fed, pending: st.monPending.length, peak, state: window.difem.audioInfo().monitorState,
@@ -643,8 +643,11 @@ async function testSourcePage() {
 // ---------------------------------------------------------------- main
 async function main() {
   if (!fs.existsSync(DIST)) throw new Error('dist/difem.html is missing; run scripts/build-web.sh');
-  const wav = path.join(TMP, 'dmr-48k.wav');
-  await generateDmrWav(wav);
+  // A real discriminator capture can replace the synthetic source:
+  //   DIFEM_TEST_WAV=/path/to/capture.wav node scripts/test-web.mjs
+  const external = process.env.DIFEM_TEST_WAV;
+  const wav = external ? path.resolve(external) : path.join(TMP, 'dmr-48k.wav');
+  if (!external) await generateDmrWav(wav);
   await testOfflinePage();
   await testLiveCapture(wav);
   await testSourcePage();

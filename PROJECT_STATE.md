@@ -3,111 +3,122 @@
 Snapshot: **2026-12-04**. App repository: <https://github.com/fluoroom/difem>.
 Engine: [`dv8`](dv8) submodule (<https://github.com/fluoroom/dv8>).
 
-## 0. Handoff snapshot — 2026-12-04
+## 0. Handoff snapshot — 2026-12-04 (first real DMR voice capture)
 
-The working tree is **uncommitted** in both this repository and the `dv8`
-submodule. Review, commit and re-run the tests below before continuing.
+GLM's handoff (manual RX polarity + bench findings, commit `fe7438a`) is
+committed and pushed on `main-glm` and `main`. This snapshot adds the first
+real-capture DMR voice fix, an AUTO-detection fix, and the documentation that
+was still marked uncommitted. The tree is clean; `.work/` is local analysis
+scratch and is not tracked.
 
-### 0.1 Changes in this working tree
+### 0.1 What changed
 
-**Manual RX polarity (all modes, test aid)**
+**DMR error tolerance — the real-capture bug**
 
-* `dv8/crates/dv8-wasm/src/lib.rs`: `rx_inverted` field;
-  `set_rx_inverted(bool)` negates every RX sample before the receivers and
-  resets receiver state; `rx_inverted()` getter; `"rxInverted"` in the status
-  JSON.
-* `dv8/crates/dv8-cli/src/main.rs`: `dv8 demod ... --invert`.
-* `web/index.html`: **Devices & keying → Radio interface → RX polarity**
-  (Normal / Inverted).
-* `web/app.js`: `rxPolarity` setting, persistence, boot application, log line,
-  `audioInfo().rxInverted`; toggling resets the receivers.
-* `scripts/test-web.mjs`: synthetic inverted-DMR check plus UI-to-engine check.
+* xombe's stock DMR error rule treated **3+3 corrected Golay errors** as a bad
+  frame and muted after three in a row, and muted at a **9.6%** running error
+  rate. The 434.200 repeater capture sits at ~6 corrected bits per 72-bit
+  frame, so every frame was concealed and `dv8` produced digital silence even
+  though the call is present.
+* `dv8/crates/dv8-ambe/vendor/xombe/fec/stats.c`: only **uncorrectable** words
+  are bad frames; high-error muting waits for a **20%** running error rate.
+  This is a small local patch to the vendored codec, documented in
+  `dv8/crates/dv8-ambe/VENDORED.md`.
+* `dv8/crates/dv8-ambe/src/lib.rs`: regression test
+  `correctable_errors_still_play` flips 3 C0 and 3 C1 air bits and requires the
+  decoder to keep playing; the stock rule mutes that stream.
+* `ambe.wasm` rebuilt from the patched sources with `build-wasm.sh`, then
+  `dist/difem.html` rebuilt with `scripts/build-web.sh`.
 
-**DMR robustness**
+**AUTO mode detection**
 
-* `dv8/crates/dv8-dmr/src/rx.rs`:
-  * **Voice-continuity gate**: a voice sync arriving more than 400 symbols
-    (~83 ms) after the previous one is dropped. Real DMR voice bursts arrive
-    every 60 ms (288 symbols). This stops data/idle channels from emitting
-    ~4 fps of noise. Cost: the first 60 ms burst of a real call is lost.
-  * **Short data is not voice**: FLCO `0x04` (and other non-`0x00/0x03`
-    opcodes) now emits `RxEvent::Data`, not `VoiceHeader`, so telemetry/data
-    links no longer look like voice calls in the log.
+* `dv8-scan`: a DMR 48-bit sync is weighted `0.5` and an M17 16-bit sync
+  `0.05` (other modes `0.2`); M17 voice is not scored until a CRC-valid LSF
+  header has been seen. Real discriminator noise produces M17 syncs
+  continuously, and the old weights locked the 434.200 DMR capture as **M17**.
+* `ScanStatus` now exposes per-mode event and weighted totals, and
+  `dv8 demod --mode auto --verbose` prints the scores for diagnosis.
+* The scanner still keeps a lock while the current mode's score stays within
+  4.0 of the leader. After the DMR carrier drops, noise can let M17 syncs
+  accumulate; force the mode if the tail matters. Hangtime/squelch is the
+  next improvement.
 
-**Docs/build**
+**Tests/build**
 
-* README/PROJECT_STATE updated; `dist/difem.html` and `web/pkg` rebuilt with
-  `scripts/build-web.sh` after all engine/UI changes.
-* `dist/difem.html` is 1,099,186 bytes; `web/pkg/dv8_bg.wasm` is 735,444 bytes.
-* `dockerbuild.sh` is untracked and predates this work; not part of it.
+* `dv8` workspace: **136 passed, 0 failed** (was 135; the new AMBE regression
+  test).
+* `node scripts/test-web.mjs`: **0 failures** for both the synthetic DMR source
+  and a real 20 s capture excerpt.
+* `scripts/test-web.mjs` accepts `DIFEM_TEST_WAV=/path/capture.wav` to replay a
+  real discriminator WAV through Chrome's fake microphone and the page's live
+  `process_rx` path. A 20 s excerpt decoded as DMR with 111 frames and 93 voice
+  events, and the monitor rendered non-silent audio.
+* `dist/difem.html` is 1,098,914 bytes; `web/pkg/dv8_bg.wasm` 735,240 bytes;
+  `ambe.wasm` 163,516 bytes.
+* `dockerbuild.sh` is now tracked: it rebuilds the page and recreates the
+  Compose container in one step.
 
-### 0.2 Test evidence
+### 0.2 Real-capture evidence
 
-* `cargo test --workspace --release`: **135 passed, 0 failed** (wasm polarity
-  test added).
-* `node scripts/test-web.mjs`: **OK: 0 failure(s)**, including
-  `manual RX polarity recovers inverted DMR voice — plain=0, inverted=141` and
-  `RX polarity control reaches the engine — on=true, off=false`.
-* CLI round-trip on a 6 s DMR voice WAV: normal **354** voice frames; inverted
-  input without the flag **3**; inverted input with `--invert` **354**; normal
-  input with `--invert` **3**.
-* Continuity gate: synthetic 6 s DMR voice **354 → 351**; `dmraud1.wav`
-  **144 → 0** voice frames.
-* FLCO distinction: `01-261203_1326-glued.wav` went from **46 “headers”** to
-  **0 headers** (now `Data` events); synthetic voice still reports 1 header.
+`/home/nic0/Desktop/Recording-6.wav`: 48 kHz stereo (both channels identical),
+62.5 s, FTM-150R + Digirig 9600 flat discriminator recording of the 434.200
+repeater, containing the female voice. `dmrrec7.wav` (17.8 s, mono 48 kHz) is
+the same setup.
 
-### 0.3 Real-capture investigation (2026-12-03/04)
+| Decoder | Before this snapshot | After this snapshot |
+|---|---|---|
+| `dv8 demod --mode dmr` on Recording-6 | 2298 voice frames, audio **RMS 1** (digital silence) | 2298 frames, audio **RMS 2039**, peak 0.998 |
+| `dv8 demod --mode dmr` on dmrrec7 | 1095 frames, audio RMS 1 | 1095 frames, audio **RMS 3165** |
+| `dv8 demod --mode auto` on Recording-6 | detected **M17** | detected **DMR**, 45.7 s of voice audio |
 
-Bench setup: Yaesu FTM-150R + Digirig, 9600 data output. The user confirmed the
-9600 pin is the **flat/unfiltered discriminator** output. There is no DMR radio
-at this bench; captures are 48 kHz mono, mostly 16-bit, later 24-bit.
+Cross-checks used while diagnosing (reference tools are under `refs/`, not part
+of the deliverable):
 
-| File | What it is |
+* **DSD-FME + mbelib** decodes the same file to voice; its per-slot output puts
+  the call on **TS2** and confirms the FEC-corrected frames are real. This is
+  what proved the capture was valid and the silence was xombe's mute policy,
+  not a dead signal or wrong polarity.
+* A PocketSphinx sanity pass over the DSD/xombe output returns speech-like
+  words rather than noise, but this is not a transcription and the audio is
+  marginal.
+
+The capture is **not clean**: DSD-FME reports 1-4 corrected errors per word and
+`dv8` sits at ~6 corrected bits per 72-bit frame. The FEC handles it, but the
+residual artifacts are expected. A cleaner capture and a bench deviation check
+are still needed to judge audio quality.
+
+No voice LC header decoded in this recording (0 headers); the call may have
+started before the recording or the header was lost. The earlier CC/TG
+observations (CC1/TG 722 on 434.200) stand.
+
+### 0.3 Review of GLM's proposed next steps
+
+| Idea | Verdict |
 |---|---|
-| `capture446.wav` | DMR control/data: 240 CSBK (type 3), 22 type 8, 15 type 2, 10 type 6; **0 voice** |
-| `dmr1.wav` | 147 idle (type 9), 51 terminator (type 2), 3 type 1; **0 voice** |
-| `captured1.wav` | 378 CSBK, 81 terminators, 34 type 8; 40 isolated voice syncs at 360 ms; audio is noise |
-| `dmraud1.wav` | 1786 data bursts, 134 isolated voice syncs at 360 ms → 144 false voice frames (**3.4/s**): reproduces the “4 fps” symptom; gate removes them |
-| `rec2.wav` / `rec3.wav` (434.200 repeater) | Valid CC1/TG **722** header at 32 s (`src 2148226 → 722`), then data/idle, no voice train; WFM and NFM halves both have no voice |
-| `rec4.wav` (440.060 “pirate”) | CC12: 759 idle, 44 terminators, 16 headers, **0 voice**; a data/idle system |
-| `01-261203_1326-glued.wav` | CC1 **short data** (FLCO 4), 46 headers (`76758→10`, `75658→20`), 0 voice |
-| `01-261203_1347-glued.wav` | 24-bit **analog voice** via the analog node; **zero DMR sync** in both polarities; M17 false-decodes 50 frames |
-| `01-261203_1517-glued.wav` | Broadband noise/interference; 3 DMR frames, no sync; M17 false-decodes 27 frames |
+| Show voice frames/s and a "data/idle only" state in the UI | **Worth it.** It would have made this bug obvious immediately; the status JSON already has the counters. |
+| Automatic RX polarity detection | **Nice-to-have, later.** Manual polarity plus `--invert` covers the real cases; the real capture is normal polarity. |
+| Parse CSBK/short data and show Tier III grants | **Low priority for voice.** Useful for a data/control channel, not for this repeater. |
+| Real captures as fixtures and sync-threshold tuning | **Worth it.** A small, agreed excerpt should become a regression fixture; do not commit the user's audio without permission. |
+| AUTO score/hysteresis tuning and per-mode confidence | **Worth it, partly done.** Sync weights and M17 LSF gating are in; hangtime and a confidence display remain. |
+| DMR completeness (CACH, embedded LC, superframe, alias) | **Later.** The receiver decodes voice without CACH; talker alias is cosmetic. |
+| Bench bring-up, TX deviation/PTT timing | **Blocked on hardware.** Still the top item once the radio is on the bench. |
+| UI polish, AMBE alternatives, CI | **Later.** CI for `test-web.mjs` is the most valuable of the three. |
 
-Conclusions:
+### 0.4 Next actions
 
-* The DMR decoder itself is validated on synthetic MS **and** BS voice, and it
-  cleanly decodes real CC1/CC12 headers and idle/data bursts.
-* **No capture yet contains a real DMR voice burst train.** The decoder is
-  correct to stay silent; earlier “headers” were often kerchunks or short data.
-* The reported **4 fps** was false voice decoded from data/idle traffic; the
-  continuity gate fixes that.
-* The 434.200 header was **TG 722** (BrandMeister Argentina Nacional), not
-  TG 7229 (Argentina Room); it may have been a kerchunk or a different TG.
-* 440.060 looks like a **short-data/data link**; the 200 kHz-down “bar” may be
-  its repeater output or an SDR image, but it carries data, not voice.
-* The 24-bit analog capture is the **analog node’s RF side**, not the DMR
-  repeater output. The app cannot decode analog FM or post-vocoder audio.
-
-### 0.4 Current blocker and next actions
-
-1. **Get a real DMR voice capture.** Record the DMR **repeater output** (not
-   the analog node’s FM side, not a control/data channel) during an active QSO,
-   flat discriminator, 48 kHz mono. A real call must show a 60 ms voice burst
-   train (~50 frames/s), not only headers. Confirm with
-   `dv8 demod --mode dmr --in FILE.wav --voice-out out.wav --verbose`.
-2. **Confirm frequency/TG/slot.** 434.200 is reported as +5 MHz, TG 7229,
-   CC1, TS1; decoded headers showed CC1/TG 722. Check whether 434.200 is the
-   repeater output or input, and whether the repeater is carrying 722 or 7229.
-3. **Useful next code work**:
-   * show voice frames/s and a “data/idle only” state in the UI;
-   * parse CSBK/short data and, if Tier III ever appears, show the granted
-     traffic channel;
-   * automatic polarity detection (manual override is in place).
-4. **Bench bring-up**: TX deviation vs gain, PTT polarity/timing, RX levels,
-   and real DMR hardware.
-5. Commit both repositories and update this file after the next confirmed
-   voice capture.
+1. **Listen to the decoded capture** (and `dmrrec7`) and confirm the female
+   voice is intelligible; tune the AMBE/comfort-noise path if it is not.
+2. **Clean up the capture**: check the 9600-port level, any emphasis/filtering
+   on the Digirig path, and the recording gain. ~6 corrected bits/frame is
+   marginal; a clean capture separates codec artifacts from channel errors.
+3. **AUTO hangtime/squelch**: do not let a noise-only tail flip a locked mode;
+   show per-mode confidence in the UI.
+4. **UI diagnostics**: voice frames/s, voice/data/idle state, corrected-error
+   rate (the data is already in `RxStatus`/`ScanStatus`).
+5. **Bench bring-up** (highest priority with hardware): TX deviation vs gain,
+   PTT polarity/timing, RX level; verify the FTM-150 9600 port.
+6. **Real captures for M17/D-STAR** and a small agreed DMR fixture.
+7. Commit both repositories and push.
 
 ### 0.5 Build and test commands
 
@@ -115,8 +126,13 @@ Conclusions:
 ./scripts/build-web.sh
 cd dv8 && CARGO_HOME=$PWD/.cargo cargo test --workspace --release
 node scripts/test-web.mjs
+# replay a real capture through the live browser path
+DIFEM_TEST_WAV=/path/capture.wav node scripts/test-web.mjs
 dv8/target/release/dv8 demod --mode dmr --in FILE.wav [--invert] \
   --voice-out voice.wav --verbose
+dv8/target/release/dv8 demod --mode auto --in FILE.wav --verbose
+# rebuild the AMBE wasm from the vendored sources (Docker + emsdk)
+cd dv8/crates/dv8-ambe && ./build-wasm.sh
 ```
 
 `CARGO_HOME=$PWD/.cargo` is required in this sandbox because the default cargo
@@ -146,12 +162,18 @@ Evidence at this snapshot:
   the key-up delay ends fully unkeyed, P25 silence keys, and the console stays
   clean (`node scripts/test-web.mjs`). The source page also loads
   `style.css`/`pkg/dv8.js` over HTTP with the full stylesheet applied.
+* **Real discriminator capture (434.200 repeater):** the 62.5 s
+  `Recording-6.wav` and 17.8 s `dmrrec7.wav` now decode to voice (audio RMS
+  2039/3165 instead of digital silence). The same 20 s excerpt replayed through
+  Chrome's fake microphone is detected as DMR with 111 frames and 93 voice
+  events. The signal is marginal (~6 corrected bits per 72-bit frame); DSD-FME
+  was used as the reference decoder. See §0.2.
 * **Docker static server:** `docker compose up -d --build` builds an
   `nginx:1.29-alpine` image, publishes it on localhost, and serves the committed
   page with gzip and no-cache/security headers; `/healthz` reports healthy and
   headless Chrome loads the wasm and styles from the container with no console
   errors.
-* **Engine suite:** 135 tests pass in `dv8` (`cargo test --workspace --release`).
+* **Engine suite:** 136 tests pass in `dv8` (`cargo test --workspace --release`).
 * **Native round-trip:** `dv8 selftest` passes all five modes with audio RMS
   checks; `dv8 mod`/`demod --voice-out` encode and decode voice WAVs.
 * **UI:** dark single-page layout, four independent radio/operator audio
@@ -164,7 +186,7 @@ Evidence at this snapshot:
 |---|---|
 | Offline single-file page (`file://`, no network) | working |
 | wasm engine load (`--target no-modules`, base64 wasm) | working |
-| Audio capture (Web Audio + AudioWorklet, 48 kHz graph) | working (fake-device tested; real radio pending) |
+| Audio capture (Web Audio + AudioWorklet, 48 kHz graph) | working (fake-device and real discriminator capture tested; real radio pending) |
 | Audio playback (AudioWorklet queue, radio output and monitor output on separate AudioContexts via `setSinkId`) | working (fake-device tested) |
 | Device selection: radio input (RX), radio output (TX), microphone, speaker/monitor; four independent devices; labels after permission, hot-plug refresh | working |
 | Manual RX polarity (normal/inverted, all five receivers, persisted; `--invert` in the CLI) | working |
@@ -173,7 +195,7 @@ Evidence at this snapshot:
 | M17 microphone → Codec2 3200 → TX | working in loopback and self-test |
 | M17 RX → Codec2 decode → monitor | working in loopback; speaker path untested without hardware |
 | DMR TX: repeated Voice LC header, voice bursts, terminator | working (self-test and Rust tests) |
-| DMR RX: header/terminator, 72-bit AMBE frames, decoded to the speaker; voice-continuity gate rejects isolated data-burst false positives | working |
+| DMR RX: header/terminator, 72-bit AMBE frames, decoded to the speaker; voice-continuity gate rejects isolated data-burst false positives; tolerates high-but-correctable error rates | working; validated on a real 434.200 repeater capture |
 | D-STAR TX: preamble, header, voice frames, EOT | working |
 | D-STAR RX: header, 72-bit frames, decoded to the speaker, EOT | working |
 | YSF/C4FM TX: 200 ms preamble, header, FICH, CSD callsigns, V/D Mode 1 voice, terminator | working |
@@ -182,7 +204,7 @@ Evidence at this snapshot:
 | P25 RX: sync/NID, LDU cadence, LC source/dest, IMBE frames decoded to the speaker | working |
 | AMBE codec: live microphone encode + received voice decode via xombe (DMR/YSF AMBE+2, D-STAR AMBE 2400) | working |
 | P25 IMBE codec: live microphone encode + received voice decode via blip25 | working |
-| AUTO RX: five receivers in parallel, header-weighted lock, PTT follows detected mode | working |
+| AUTO RX: five receivers in parallel, sync-strength-weighted lock, M17 voice gated on a CRC-valid LSF, PTT follows detected mode | working; real DMR capture no longer locks as M17 |
 | CLI `demod --mode auto` on WAV captures | working for all five synthesized modes |
 | Imported 72-bit AMBE frames (binary or hex) | working |
 | 1 kHz line-up tone (keys PTT for 2 s) and TX output meter | working |
@@ -230,12 +252,13 @@ alone leaves the transmitter keyed and breaks later overs.
 
 | Test | Environment | Result |
 |---|---|---|
-| Engine unit/integration tests | Linux, Rust 1.97, no hardware | 135 pass |
+| Engine unit/integration tests | Linux, Rust 1.97, no hardware | 136 pass |
 | `dv8 selftest` (native) | Linux | all five modes pass |
 | `dv8-scan` synthesized lock test | Linux, all five modes | pass |
 | Offline HTML load + wasm init | Chrome 156 headless, `file://` | pass |
 | Browser engine self-test (5 modes + AUTO, audio RMS) | Chrome 156 headless, `file://` | pass |
 | Live capture → `process_rx` (fake mic DMR, sync + decoded voice + AUTO) | Chrome 156 headless | pass |
+| Real DMR capture → live page path (`DIFEM_TEST_WAV`, 20 s excerpt) | Chrome 156 headless + real WAV | pass (DMR, 111 frames, 93 voice) |
 | PTT key/unkey, two overs, quick tap, P25 silence | Chrome 156 headless | pass |
 | Source page CSS/JS/wasm over HTTP | Chrome 156 headless + `serve-web.py` | pass |
 | Docker Compose static server (gzip, health, browser load) | Docker 29 / nginx 1.29-alpine | pass |
@@ -243,6 +266,7 @@ alone leaves the transmitter keyed and breaks later overs.
 | Line-up tone keys PTT, TX and monitor worklets render into the audio graph, meter resets | Chrome 156 headless | pass |
 | Manual RX polarity (synthetic inverted DMR + UI toggle) | Chrome headless | pass |
 | DMR voice-continuity gate (data capture vs synthetic voice) | Native CLI | pass |
+| DMR high-BER tolerance (3 C0 + 3 C1 corrected bits still play) | Native unit test | pass |
 | DMR short-data FLCO 0x04 labelled as Data, not VoiceHeader | Native CLI | pass |
 | AMBE round-trip (xombe wasm, DMR/YSF + D-STAR) | Node + Chrome, no hardware | pass |
 | P25 IMBE round-trip + golden LDUs | Node/CLI/Chrome, no hardware | pass |
@@ -250,7 +274,7 @@ alone leaves the transmitter keyed and breaks later overs.
 | Real sound card / radio | — | **pending (needs bench)** |
 | Real USB-serial PTT | — | **pending (needs adapter)** |
 | FTM-150 9600 port | — | **pending (needs radio)** |
-| Real DMR voice capture (60 ms burst train) | Bench | **pending (current blocker)** |
+| Real DMR voice capture (60 ms burst train) | Native CLI + Chrome fake mic | **pass**, marginal (~6 corrected bits/frame) |
 
 ## 5. Known limitations
 
@@ -275,11 +299,12 @@ alone leaves the transmitter keyed and breaks later overs.
 5. **P25 is Phase 1 conventional voice only.** No HDU, TSDU/PDU/CSBK, trunking,
    encryption, LC Reed-Solomon correction or Phase 2; the exact filter and
    deviation match still need a hardware check.
-6. **No audio-hardware validation.** The sandbox used for development has no
-   `/dev/snd`, no serial adapter and no radio. `getUserMedia` constraints and
-   the full capture → `process_rx` path are verified with Chrome's fake devices
-   and a synthesized DMR WAV only. Expect to tune levels and, possibly, the
-   input device's AGC/echo-cancellation settings on a real machine.
+6. **No TX hardware validation.** The sandbox has no radio or serial adapter,
+   so `getUserMedia` and the full capture → `process_rx` path are verified with
+   Chrome's fake devices plus a real discriminator capture, but PTT, deviation
+   and the FTM-150 DATA port are still untested. Expect to tune levels and,
+   possibly, the input device's AGC/echo-cancellation settings on a real
+   machine.
 7. **Web Serial is Chrome/Edge only** and file:// permission persistence is not
    guaranteed. A localhost server is recommended for regular use.
 8. **Single sample rate.** The page runs a 48 kHz AudioContext; devices that
@@ -291,39 +316,52 @@ alone leaves the transmitter keyed and breaks later overs.
 10. **RX polarity is manual.** The sync detectors are polarity-sensitive. Use
     **RX polarity → Inverted** (or `--invert` in the CLI) when a radio or
     interface presents the discriminator upside down; automatic polarity
-    detection is not implemented.
-11. **AUTO detection is heuristic.** It runs five receivers concurrently, can
-    lock late or on a false header, and PTT uses the last detected mode. A real
-    radio bench is still required.
+    detection is not implemented. The validated 434.200 capture is normal
+    polarity, so this was not the cause of the earlier silence.
+11. **AUTO detection is heuristic.** It runs five receivers concurrently and
+    can lock late. DMR's 48-bit sync is weighted above M17's 16-bit sync, and
+    M17 voice is ignored until a CRC-valid LSF header, so the real DMR capture
+    no longer locks as M17. A noise-only tail can still let M17 syncs
+    accumulate: the scanner keeps DMR while it is within 4.0 of the leader, but
+    there is no hangtime yet. Force the mode if the tail matters. PTT uses the
+    last detected mode.
 12. **The 1 kHz tone is a line-up aid, not a certified deviation measurement.**
+13. **The DMR error rule is a local xombe patch.** Only uncorrectable words are
+    bad frames and muting waits for a 20% running error rate. This is what lets
+    marginal captures play; it is documented in `dv8-ambe/VENDORED.md` and
+    covered by `correctable_errors_still_play`. Re-apply it when updating
+    xombe.
 
 ## 6. Next steps
 
-**Blocker:** no capture yet contains a real DMR voice burst train. Record the
-DMR repeater output during an active QSO (flat discriminator, 48 kHz mono);
-expect ~50 voice frames/s and 60 ms burst spacing, not just headers/idle.
+The first real DMR voice capture is in hand (434.200 repeater) and decodes;
+the signal is marginal, and TX hardware is still untested.
 
-1. **Bench bring-up** (highest priority):
+1. **Confirm the capture by ear / clean it up** (highest priority):
+   * listen to the decoded `Recording-6` and `dmrrec7` audio and confirm the
+     female voice is intelligible;
+   * check the 9600-port level, Digirig emphasis/jumpering and recording gain;
+   * re-record a clean call and compare the corrected-error rate.
+2. **Bench bring-up** (highest priority with hardware):
    * FTM-150 10-pin DATA cable, 9600 mode, open squelch;
    * measure TX deviation vs the gain slider and document a default;
    * confirm RX discriminator level and adjust the input device;
    * verify PTT polarity, key-up delay, tail and that both lines drop on unplug.
-2. **Real-signal captures**: record discriminator audio from an M17 radio, an
-   active DMR voice call and a D-STAR radio; add them as fixtures and tune sync
-   thresholds against them.
-3. **DMR completeness**: CACH, embedded LC, superframe, CSBK/UDT, talker alias.
-4. **D-STAR completeness**: slow-data text/GPS/header copy, late entry.
-5. **YSF completeness**: FICH/CSD text and GPS, DG-ID receive filtering,
+3. **Real-signal captures**: add the DMR capture (with permission) and record
+   M17/D-STAR; tune sync thresholds against them.
+4. **DMR completeness**: CACH, embedded LC, superframe, CSBK/UDT, talker alias.
+5. **D-STAR completeness**: slow-data text/GPS/header copy, late entry.
+6. **YSF completeness**: FICH/CSD text and GPS, DG-ID receive filtering,
    low-deviation operation, V/D Mode 2 and voice-FR/data-FR.
-6. **P25 completeness**: HDU, TSDU/PDU/CSBK, LC Reed-Solomon correction,
+7. **P25 completeness**: HDU, TSDU/PDU/CSBK, LC Reed-Solomon correction,
    trunking, encryption signalling and Phase 2.
-7. **AUTO robustness**: tune score weights/hysteresis on real captures and show
-   per-mode confidence in the UI.
-8. **UI polish**: waterfall/constellation, per-mode presets, saved device
+8. **AUTO robustness**: add hangtime/squelch so a noise-only tail cannot flip
+   the mode, and show the per-mode `ScanStatus` scores in the UI.
+9. **UI polish**: waterfall/constellation, per-mode presets, saved device
    presets, better mobile layout, keyboard shortcut help.
-9. **AMBE options**: xombe covers live voice in the page and CLI; a DVSI codec
+10. **AMBE options**: xombe covers live voice in the page and CLI; a DVSI codec
    or dongle can replace it behind the same `dv8-ambe` API.
-10. **CI**: run `node scripts/test-web.mjs` (headless Chrome self-test + fake-mic
+11. **CI**: run `node scripts/test-web.mjs` (headless Chrome self-test + fake-mic
     live path) in CI, wasm size budget, clippy/fmt.
 
 ## 7. Repository state
@@ -351,17 +389,16 @@ difem/
 not part of the deliverable. The engine repository is the reusable part; this
 repository is a frontend and a build.
 
-At handoff (2026-12-04) these changes are **uncommitted**:
+At this snapshot (2026-12-04) both repositories are **committed and pushed**:
+the app on `main-glm` and `main`, the engine submodule on its `main`/`main-glm`.
+The working tree is clean; `.work/` is local analysis scratch and is ignored.
 
-* `dv8` submodule: `crates/dv8-cli/src/main.rs`,
-  `crates/dv8-dmr/src/rx.rs`, `crates/dv8-wasm/src/lib.rs`.
-* difem: `PROJECT_STATE.md`, `README.md`, `dist/difem.html`,
-  `scripts/test-web.mjs`, `web/app.js`, `web/index.html`.
-* `dockerbuild.sh` is untracked and predates this work.
-* Commit `dv8` first, then the app repository (the submodule pointer moves).
+The AMBE error-rule patch lives in `dv8` (`crates/dv8-ambe/vendor/xombe`),
+`ambe.wasm` is rebuilt from it, and `dist/difem.html` is the rebuilt artifact
+for the current source. Run `./scripts/build-web.sh` after any further
+engine/UI change; rebuild `ambe.wasm` first if the vendored codec changes.
 
-`dist/difem.html` is the rebuilt artifact for the current source; run
-`./scripts/build-web.sh` after any further engine/UI change.
+`dockerbuild.sh` is tracked and rebuilds the page plus the Compose container.
 
 ## 8. Legal
 
